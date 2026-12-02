@@ -1,10 +1,15 @@
+from decimal import Decimal
+
+from django.conf import settings
 from django.core.exceptions import ValidationError
-from django.db import models
+from django.db import models, router, transaction
+from django.db.models import F, Q
+from django.utils import timezone
 
 from ..BaseModel.models import BaseModel
 from ..category.models import Category
 from ..color.models import Color
-from ..order.models import Order
+
 from ..size.models import Size
 from ..suppliers.models import Suppliers
 from .managers import ProductManager
@@ -83,6 +88,15 @@ class Product(BaseModel):
         verbose_name_plural = "Productos"
         ordering = ["name"]
 
+        constraints = [
+            models.CheckConstraint(condition=Q(stock__gte=0), name="product_stock_nonnegative"),
+            models.CheckConstraint(condition=Q(price__gte=0), name="product_price_nonnegative"),
+            models.CheckConstraint(
+                condition=Q(is_active=False) | Q(price__gt=0),
+                name="product_active_price_positive",
+            ),
+        ]
+
         # Índices para mejorar performance
         indexes = [
             models.Index(fields=["name"], name="product_name_idx"),
@@ -112,27 +126,43 @@ class Product(BaseModel):
                     {"name": "El nombre debe tener al menos 2 caracteres."}
                 )
 
-        if self.stock is not None and self.stock < 0:
+        if isinstance(self.stock, int) and self.stock < 0:
             raise ValidationError({"stock": "El stock no puede ser negativo."})
+        if isinstance(self.price, Decimal) and (
+            not self.price.is_finite() or self.price < 0 or (self.is_active and self.price == 0)
+        ):
+            raise ValidationError({"price": "El precio debe ser positivo para productos activos y no negativo para inactivos."})
 
     def save(self, *args, **kwargs):
-        """Override save para ejecutar validaciones"""
+        """Valida y audita el stock inicial de altas normales, no de bulk_create."""
         self.full_clean()
-        super().save(*args, **kwargs)
+        if not self._state.adding:
+            return super().save(*args, **kwargs)
+        database = kwargs.get("using") or router.db_for_write(type(self), instance=self)
+        with transaction.atomic(using=database):
+            result = super().save(*args, **kwargs)
+            if not self._state.adding and self.stock > 0:
+                StockMovement.objects.using(database).create(
+                    product=self,
+                    quantity_change=self.stock,
+                    stock_after=self.stock,
+                    reason=StockMovement.Reason.INITIAL,
+                )
+        return result
 
     # Propiedades útiles
     @property
-    def is_available(self):
+    def is_available(self) -> bool:
         """Indica si el producto está disponible para la venta"""
-        return self.is_active and self.stock > 0
+        return self.is_active and self.stock > 0 and self.price > 0
 
     @property
-    def is_low_stock(self):
+    def is_low_stock(self) -> bool:
         """Indica si el producto tiene stock bajo (menos de 10 unidades)"""
         return self.stock < 10
 
     @property
-    def stock_status(self):
+    def stock_status(self) -> str:
         """Devuelve el estado del stock como string"""
         if not self.is_active:
             return "Inactivo"
@@ -150,42 +180,108 @@ class Product(BaseModel):
     @property
     def categories_list(self):
         """Devuelve una lista de nombres de categorías"""
-        return list(self.categories.values_list("name", flat=True))
+        return [category.name for category in self.categories.all()]
 
     @property
     def suppliers_list(self):
         """Devuelve una lista de nombres de proveedores"""
-        return list(self.suppliers.values_list("name", flat=True))
+        return [supplier.company_name for supplier in self.suppliers.all()]
 
     # Métodos de instancia útiles
-    def add_stock(self, quantity):
-        """Añade stock al producto"""
-        if quantity < 0:
-            raise ValueError("La cantidad debe ser positiva")
-        self.stock += quantity
-        self.save()
+    def _adjust_stock(self, quantity, *, reduce=False, actor=None, reason="adjustment"):
+        if isinstance(quantity, bool) or not isinstance(quantity, int) or quantity <= 0:
+            raise ValueError("La cantidad debe ser un entero mayor a 0")
+        if self.pk is None:
+            raise ValueError("El producto debe estar guardado")
+        if reason not in StockMovement.Reason.values:
+            raise ValueError("Motivo de movimiento de stock inválido")
+        database = self._state.db or "default"
+        with transaction.atomic(using=database):
+            locked = type(self).objects.using(database).select_for_update().get(pk=self.pk)
+            rows = type(self).objects.using(database).filter(pk=locked.pk)
+            if reduce:
+                rows = rows.filter(stock__gte=quantity)
+            elif locked.stock + quantity > 2147483647:
+                raise ValueError("El stock excede el máximo permitido")
+            delta = -quantity if reduce else quantity
+            if not rows.update(stock=F("stock") + delta, update_date=timezone.now()):
+                raise ValueError("No hay suficiente stock disponible")
+            locked.refresh_from_db(fields=["stock", "update_date"])
+            StockMovement.objects.using(database).create(
+                product=locked,
+                actor=actor,
+                quantity_change=delta,
+                stock_after=locked.stock,
+                reason=reason,
+            )
+            self.stock = locked.stock
+            self.update_date = locked.update_date
         return self.stock
 
-    def reduce_stock(self, quantity):
-        """Reduce stock del producto"""
-        if quantity < 0:
-            raise ValueError("La cantidad debe ser positiva")
-        if quantity > self.stock:
-            raise ValueError("No hay suficiente stock disponible")
-        self.stock -= quantity
-        self.save()
-        return self.stock
+    def add_stock(self, quantity, *, actor=None, reason="adjustment"):
+        """Añade y audita stock sin sobrescribir otros campos potencialmente obsoletos."""
+        return self._adjust_stock(quantity, actor=actor, reason=reason)
+
+    def reduce_stock(self, quantity, *, actor=None, reason="adjustment"):
+        """Reduce y audita stock bajo bloqueo y con condición de saldo suficiente en SQL."""
+        return self._adjust_stock(quantity, reduce=True, actor=actor, reason=reason)
 
     def get_total_orders(self):
         """Devuelve el número total de órdenes que incluyen este producto"""
-        return self.order.count()
+        return self.order_details.values("order_id").distinct().count()
 
     def deactivate(self):
         """Desactiva el producto"""
-        self.is_active = False
-        self.save()
+        self._set_active(False)
 
     def activate(self):
         """Activa el producto"""
-        self.is_active = True
-        self.save()
+        self._set_active(True)
+
+    def _set_active(self, active):
+        database = self._state.db or "default"
+        with transaction.atomic(using=database):
+            locked = type(self).objects.using(database).select_for_update().get(pk=self.pk)
+            locked.is_active = active
+            locked.save(using=database, update_fields=["is_active", "update_date"])
+            self.is_active = locked.is_active
+            self.update_date = locked.update_date
+
+
+class StockMovement(models.Model):
+    """Evidencia de altas y operaciones explícitas; no reconstruye saldos históricos."""
+
+    class Reason(models.TextChoices):
+        INITIAL = "initial", "Stock inicial"
+        RESERVATION = "reservation", "Reserva"
+        RELEASE = "release", "Liberación"
+        ADJUSTMENT = "adjustment", "Ajuste"
+
+    product = models.ForeignKey(Product, on_delete=models.PROTECT, related_name="stock_movements")
+    order = models.ForeignKey(
+        "order.Order", on_delete=models.PROTECT, related_name="stock_movements",
+        null=True, blank=True,
+    )
+    actor = models.ForeignKey(
+        settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, related_name="stock_movements",
+        null=True, blank=True,
+    )
+    quantity_change = models.IntegerField()
+    stock_after = models.IntegerField()
+    reason = models.CharField(max_length=20, choices=Reason.choices, default=Reason.ADJUSTMENT)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ["created_at", "pk"]
+        constraints = [
+            models.CheckConstraint(
+                condition=~Q(quantity_change=0), name="stock_movement_quantity_nonzero",
+            ),
+            models.CheckConstraint(
+                condition=Q(stock_after__gte=0), name="stock_movement_stock_nonnegative",
+            ),
+            models.CheckConstraint(
+                condition=Q(reason__in=["initial", "reservation", "release", "adjustment"]),
+                name="stock_movement_reason_valid",
+            ),
+        ]

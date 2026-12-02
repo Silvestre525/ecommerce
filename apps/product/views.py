@@ -1,6 +1,7 @@
 import logging
 
-from django.shortcuts import render
+from django.core.exceptions import ValidationError as DjangoValidationError
+from django.db.models.deletion import ProtectedError
 from django_filters.rest_framework import DjangoFilterBackend
 from drf_spectacular.utils import OpenApiParameter, OpenApiResponse, extend_schema
 from rest_framework import filters, status, viewsets
@@ -10,12 +11,15 @@ from rest_framework.response import Response
 
 from ..utils.permissions import IsAdministrador, IsAdministradorOrVisitante
 from .models import Product
+from .pagination import ProductPagination
 from .serializers import (
     ProductCreateUpdateSerializer,
     ProductDetailSerializer,
     ProductListSerializer,
     ProductPublicSerializer,
     ProductSerializer,
+    StockAdjustmentSerializer,
+    LowStockQuerySerializer,
 )
 from .services import ProductService
 
@@ -32,6 +36,7 @@ class ProductViewSet(viewsets.ModelViewSet):
     - Público: Acceso al catálogo básico sin autenticación
     """
 
+    pagination_class = ProductPagination
     filter_backends = [
         DjangoFilterBackend,
         filters.SearchFilter,
@@ -39,13 +44,15 @@ class ProductViewSet(viewsets.ModelViewSet):
     ]
     filterset_fields = ["categories", "suppliers", "color", "size", "is_active"]
     search_fields = ["name", "color__title", "size__title"]
-    ordering_fields = ["name", "stock", "creation_date", "update_date"]
-    ordering = ["name"]
+    ordering_fields = ["name", "stock", "price", "creation_date", "update_date"]
+    ordering = ["name", "pk"]
 
     def get_queryset(self):
         """
         Optimiza las consultas con select_related y prefetch_related
         """
+        if self.action in ["public_catalog", "public_detail"]:
+            return Product.objects.get_available_products().select_related("color", "size").prefetch_related("categories")
         base_queryset = Product.objects.with_details().active()
 
         # Para admin, mostrar todos los productos (incluso inactivos)
@@ -67,7 +74,7 @@ class ProductViewSet(viewsets.ModelViewSet):
             return ProductDetailSerializer
         elif self.action in ["create", "update", "partial_update"]:
             return ProductCreateUpdateSerializer
-        elif self.action == "public_catalog":
+        elif self.action in ["public_catalog", "public_detail"]:
             return ProductPublicSerializer
         return ProductSerializer
 
@@ -82,7 +89,7 @@ class ProductViewSet(viewsets.ModelViewSet):
             permission_classes = [IsAdministrador]
         elif self.action in ["list", "retrieve"]:
             permission_classes = [IsAdministradorOrVisitante]
-        elif self.action in ["public_catalog"]:
+        elif self.action in ["public_catalog", "public_detail"]:
             permission_classes = [AllowAny]
         elif self.action in ["low_stock", "out_of_stock", "toggle_status"]:
             permission_classes = [IsAdministrador]
@@ -172,7 +179,7 @@ class ProductViewSet(viewsets.ModelViewSet):
             logger.info(f"Producto creado: {product.name} por {request.user.username}")
 
             # Devolver respuesta con serializer detallado
-            detail_serializer = ProductDetailSerializer(product)
+            detail_serializer = ProductDetailSerializer(product, context=self.get_serializer_context())
             return Response(detail_serializer.data, status=status.HTTP_201_CREATED)
 
         return Response(serializer.errors, status=status.HTTP_400_BAD_REQUEST)
@@ -198,7 +205,7 @@ class ProductViewSet(viewsets.ModelViewSet):
             )
 
             # Devolver respuesta con serializer detallado
-            detail_serializer = ProductDetailSerializer(product)
+            detail_serializer = ProductDetailSerializer(product, context=self.get_serializer_context())
             return Response(detail_serializer.data)
 
         return Response(serializer.errors, status=status.HTTP_400_BAD_REQUEST)
@@ -224,7 +231,7 @@ class ProductViewSet(viewsets.ModelViewSet):
             )
 
             # Devolver respuesta con serializer detallado
-            detail_serializer = ProductDetailSerializer(product)
+            detail_serializer = ProductDetailSerializer(product, context=self.get_serializer_context())
             return Response(detail_serializer.data)
 
         return Response(serializer.errors, status=status.HTTP_400_BAD_REQUEST)
@@ -235,6 +242,7 @@ class ProductViewSet(viewsets.ModelViewSet):
         description="Elimina permanentemente un producto del sistema. **Privado:** Solo Administradores.",
         responses={
             204: OpenApiResponse(description="Producto eliminado exitosamente"),
+            409: OpenApiResponse(description="Producto con referencias protegidas"),
             403: OpenApiResponse(description="Sin permisos - solo administradores"),
             404: OpenApiResponse(description="Producto no encontrado"),
         },
@@ -242,10 +250,15 @@ class ProductViewSet(viewsets.ModelViewSet):
     def destroy(self, request, *args, **kwargs):
         instance = self.get_object()
         product_name = instance.name
-        logger.warning(
-            f"Producto eliminado: {product_name} por {request.user.username}"
-        )
-        return super().destroy(request, *args, **kwargs)
+        try:
+            self.perform_destroy(instance)
+        except ProtectedError:
+            return Response(
+                {"detail": "El producto tiene referencias protegidas; desactívelo en lugar de eliminarlo."},
+                status=status.HTTP_409_CONFLICT,
+            )
+        logger.warning("Producto eliminado: %s por %s", product_name, request.user.username)
+        return Response(status=status.HTTP_204_NO_CONTENT)
 
     @extend_schema(
         tags=["Productos"],
@@ -257,16 +270,22 @@ class ProductViewSet(viewsets.ModelViewSet):
     )
     @action(detail=False, methods=["get"], permission_classes=[AllowAny])
     def public_catalog(self, request):
-        products = Product.objects.get_available_products()[:20]
-        serializer = ProductPublicSerializer(products, many=True)
+        products = self.filter_queryset(self.get_queryset()).distinct()
+        return self._product_page(products, ProductPublicSerializer, message="Catálogo público de productos")
 
-        return Response(
-            {
-                "message": "Catálogo público de productos",
-                "count": len(products),
-                "products": serializer.data,
-            }
-        )
+    @extend_schema(tags=["Productos"], responses=ProductPublicSerializer)
+    @action(detail=True, methods=["get"], permission_classes=[AllowAny])
+    def public_detail(self, request, pk=None):
+        product = self.get_object()
+        return Response(ProductPublicSerializer(product, context=self.get_serializer_context()).data)
+
+    def _product_page(self, queryset, serializer_class, **metadata):
+        page = self.paginate_queryset(queryset)
+        serializer = serializer_class(page, many=True, context=self.get_serializer_context())
+        response = self.get_paginated_response(serializer.data)
+        # Preserve the existing action payload key while adding standard pagination.
+        response.data.update(products=serializer.data, **metadata)
+        return response
 
     @extend_schema(
         tags=["Productos"],
@@ -286,17 +305,13 @@ class ProductViewSet(viewsets.ModelViewSet):
     )
     @action(detail=False, methods=["get"])
     def low_stock(self, request):
-        threshold = int(request.query_params.get("threshold", 10))
-        products = Product.objects.get_low_stock_products(threshold)
-        serializer = ProductListSerializer(products, many=True)
-
-        return Response(
-            {
-                "message": f"Productos con stock bajo (menos de {threshold} unidades)",
-                "threshold": threshold,
-                "count": products.count(),
-                "products": serializer.data,
-            }
+        params = LowStockQuerySerializer(data=request.query_params)
+        params.is_valid(raise_exception=True)
+        threshold = params.validated_data["threshold"]
+        products = self.filter_queryset(self.get_queryset().get_low_stock_products(threshold)).distinct()
+        return self._product_page(
+            products, ProductListSerializer, threshold=threshold,
+            message=f"Productos con stock bajo (menos de {threshold} unidades)",
         )
 
     @extend_schema(
@@ -307,16 +322,8 @@ class ProductViewSet(viewsets.ModelViewSet):
     )
     @action(detail=False, methods=["get"])
     def out_of_stock(self, request):
-        products = Product.objects.get_out_of_stock_products()
-        serializer = ProductListSerializer(products, many=True)
-
-        return Response(
-            {
-                "message": "Productos sin stock",
-                "count": products.count(),
-                "products": serializer.data,
-            }
-        )
+        products = self.filter_queryset(self.get_queryset().get_out_of_stock_products()).distinct()
+        return self._product_page(products, ProductListSerializer, message="Productos sin stock")
 
     @extend_schema(
         tags=["Productos"],
@@ -330,9 +337,12 @@ class ProductViewSet(viewsets.ModelViewSet):
     @action(detail=True, methods=["patch"])
     def toggle_status(self, request, pk=None):
         product = self.get_object()
-        message = ProductService.toggle_status(product, user=request.user)
+        try:
+            message = ProductService.toggle_status(product, user=request.user)
+        except DjangoValidationError as exc:
+            return Response(exc.message_dict, status=status.HTTP_400_BAD_REQUEST)
 
-        serializer = ProductDetailSerializer(product)
+        serializer = ProductDetailSerializer(product, context=self.get_serializer_context())
         return Response(
             {
                 "message": message,
@@ -344,14 +354,7 @@ class ProductViewSet(viewsets.ModelViewSet):
         tags=["Productos"],
         summary="Actualizar stock",
         description="Añade o reduce stock de un producto. **Privado:** Solo Administradores.",
-        request={
-            "type": "object",
-            "properties": {
-                "action": {"type": "string", "enum": ["add", "reduce"]},
-                "quantity": {"type": "integer", "minimum": 1},
-            },
-            "required": ["action", "quantity"],
-        },
+        request=StockAdjustmentSerializer,
         responses={
             200: OpenApiResponse(description="Stock actualizado exitosamente"),
             400: OpenApiResponse(description="Datos inválidos"),
@@ -362,21 +365,17 @@ class ProductViewSet(viewsets.ModelViewSet):
     def update_stock(self, request, pk=None):
         product = self.get_object()
 
-        action = request.data.get("action")
-        quantity = request.data.get("quantity")
-
-        if not action or quantity is None:
-            return Response(
-                {"error": "Se requieren 'action' y 'quantity'"},
-                status=status.HTTP_400_BAD_REQUEST,
-            )
+        adjustment = StockAdjustmentSerializer(data=request.data)
+        adjustment.is_valid(raise_exception=True)
+        action = adjustment.validated_data["action"]
+        quantity = adjustment.validated_data["quantity"]
 
         try:
             message, prev_stock, cur_stock = ProductService.update_stock(
                 product, action, quantity, user=request.user
             )
 
-            serializer = ProductDetailSerializer(product)
+            serializer = ProductDetailSerializer(product, context=self.get_serializer_context())
             return Response(
                 {
                     "message": message,

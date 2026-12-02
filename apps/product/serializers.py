@@ -1,187 +1,147 @@
+from decimal import Decimal
+
+from django.core.exceptions import ValidationError as DjangoValidationError
+from django.db import transaction
 from rest_framework import serializers
 
 from ..color.serializers import ColorSerializer
 from ..size.serializers import SizeSerializer
+from .fields import SafeProductImageField, StrictIntegerField
 from .models import Product
 
 
 class ProductListSerializer(serializers.ModelSerializer):
-    """Serializer optimizado para listado de productos"""
+    """Serializer optimizado para listado de productos."""
 
     color_name = serializers.CharField(source="color.title", read_only=True)
     size_name = serializers.CharField(source="size.title", read_only=True)
     total_categories = serializers.SerializerMethodField()
-    is_low_stock = serializers.SerializerMethodField()
+    is_low_stock = serializers.ReadOnlyField()
+    is_available = serializers.ReadOnlyField()
 
     class Meta:
         model = Product
         fields = [
-            "id",
-            "name",
-            "stock",
-            "img",
-            "color_name",
-            "size_name",
-            "total_categories",
-            "is_low_stock",
-            "creation_date",
+            "id", "name", "stock", "price", "is_active", "img", "color_name",
+            "size_name", "total_categories", "is_low_stock", "is_available", "creation_date",
         ]
 
-    def get_total_categories(self, obj):
+    def get_total_categories(self, obj) -> int:
         return obj.categories.count()
-
-    def get_is_low_stock(self, obj):
-        return obj.stock < 10
 
 
 class ProductDetailSerializer(serializers.ModelSerializer):
-    """Serializer completo para detalles de producto"""
+    """Serializer completo para detalles de producto."""
 
     color = ColorSerializer(read_only=True)
     size = SizeSerializer(read_only=True)
     categories = serializers.StringRelatedField(many=True, read_only=True)
     suppliers = serializers.StringRelatedField(many=True, read_only=True)
-    is_available = serializers.SerializerMethodField()
-    is_low_stock = serializers.SerializerMethodField()
-    stock_status = serializers.SerializerMethodField()
+    is_available = serializers.ReadOnlyField()
+    is_low_stock = serializers.ReadOnlyField()
+    stock_status = serializers.ReadOnlyField()
 
     class Meta:
         model = Product
         fields = [
-            "id",
-            "name",
-            "stock",
-            "img",
-            "creation_date",
-            "update_date",
-            "color",
-            "size",
-            "categories",
-            "suppliers",
-            "is_available",
-            "is_low_stock",
-            "stock_status",
+            "id", "name", "stock", "price", "is_active", "img", "creation_date",
+            "update_date", "color", "size", "categories", "suppliers",
+            "is_available", "is_low_stock", "stock_status",
         ]
-
-    def get_is_available(self, obj):
-        return obj.stock > 0
-
-    def get_is_low_stock(self, obj):
-        return obj.stock < 10
-
-    def get_stock_status(self, obj):
-        if obj.stock == 0:
-            return "Sin stock"
-        elif obj.stock < 10:
-            return "Stock bajo"
-        elif obj.stock < 50:
-            return "Stock normal"
-        else:
-            return "Stock alto"
 
 
 class ProductCreateUpdateSerializer(serializers.ModelSerializer):
-    """Serializer para crear y actualizar productos"""
+    """Stock inicial en creación; ajustes posteriores sólo vía update_stock."""
+
+    stock = StrictIntegerField(min_value=0, max_value=2147483647, required=False)
+    price = serializers.DecimalField(max_digits=10, decimal_places=2, min_value=Decimal("0"), required=False)
+    img = SafeProductImageField(required=False, allow_null=True)
 
     class Meta:
         model = Product
-        fields = ["name", "stock", "img", "categories", "suppliers", "color", "size"]
+        fields = ["name", "stock", "price", "is_active", "img", "categories", "suppliers", "color", "size"]
+        # Cross-field price validation is handled below, including PATCH fallbacks.
+        validators = []
 
     def validate_name(self, value):
-        """Validar que el nombre no esté vacío y tenga longitud adecuada"""
-        if not value or not value.strip():
-            raise serializers.ValidationError(
-                "El nombre del producto no puede estar vacío."
-            )
-
-        if len(value.strip()) < 2:
-            raise serializers.ValidationError(
-                "El nombre debe tener al menos 2 caracteres."
-            )
-
-        return value.strip().title()  # Capitalizar primera letra de cada palabra
-
-    def validate_stock(self, value):
-        """Validar que el stock sea un número positivo"""
-        if value < 0:
-            raise serializers.ValidationError("El stock no puede ser negativo.")
-
-        return value
-
-    def validate_img(self, value):
-        """Validar formato de imagen si se proporciona"""
-        if value:
-            # Validaciones básicas de URL de imagen
-            valid_extensions = [".jpg", ".jpeg", ".png", ".gif", ".webp"]
-            if not any(value.lower().endswith(ext) for ext in valid_extensions):
-                raise serializers.ValidationError(
-                    "La URL de imagen debe terminar en .jpg, .jpeg, .png, .gif o .webp"
-                )
-        return value
+        if not value or len(value.strip()) < 2:
+            raise serializers.ValidationError("El nombre debe tener al menos 2 caracteres.")
+        return value.strip()
 
     def validate(self, attrs):
-        """Validaciones a nivel de objeto"""
-        # Validar que si no hay stock, no esté en muchas categorías
-        if attrs.get("stock", 0) == 0 and len(attrs.get("categories", [])) > 3:
-            raise serializers.ValidationError(
-                "Un producto sin stock no debería estar en más de 3 categorías."
-            )
-
+        if self.instance is not None and "stock" in attrs:
+            raise serializers.ValidationError({"stock": "Use la acción update_stock para ajustar existencias."})
+        if self.instance is None and "stock" not in attrs:
+            raise serializers.ValidationError({"stock": "Este campo es requerido."})
+        active = attrs.get("is_active", self.instance.is_active if self.instance else True)
+        price = attrs.get("price", self.instance.price if self.instance else Decimal("0"))
+        if active and price <= 0:
+            raise serializers.ValidationError({"price": "El precio debe ser mayor a cero para productos activos."})
+        stock = attrs.get("stock", self.instance.stock if self.instance else 0)
+        if stock == 0 and len(attrs.get("categories", [])) > 3:
+            raise serializers.ValidationError("Un producto sin stock no debería estar en más de 3 categorías.")
         return attrs
 
+    @transaction.atomic
     def create(self, validated_data):
-        """Crear producto con manejo de relaciones many-to-many"""
         categories = validated_data.pop("categories", [])
         suppliers = validated_data.pop("suppliers", [])
-
-        product = Product(**validated_data)
-        product.save()
-
-        if categories:
-            product.categories.set(categories)
-        if suppliers:
-            product.suppliers.set(suppliers)
-
+        try:
+            product = Product.objects.create(**validated_data)
+        except DjangoValidationError as exc:
+            raise serializers.ValidationError(exc.message_dict)
+        product.categories.set(categories)
+        product.suppliers.set(suppliers)
         return product
 
     def update(self, instance, validated_data):
-        """Actualizar producto con manejo de relaciones many-to-many"""
-        categories = validated_data.pop("categories", None)
-        suppliers = validated_data.pop("suppliers", None)
-
-        # Actualizar campos simples
-        for attr, value in validated_data.items():
-            setattr(instance, attr, value)
-        instance.save()
-
-        # Actualizar relaciones many-to-many si se proporcionan
-        if categories is not None:
-            instance.categories.set(categories)
-        if suppliers is not None:
-            instance.suppliers.set(suppliers)
-
-        return instance
+        if "stock" in validated_data:
+            raise serializers.ValidationError({"stock": "Use la acción update_stock para ajustar existencias."})
+        database = instance._state.db or "default"
+        with transaction.atomic(using=database):
+            locked = Product.objects.using(database).select_for_update().get(pk=instance.pk)
+            # Validate again against current price/activation/stock, not the old API snapshot.
+            self.instance = locked
+            self.validate(validated_data)
+            categories = validated_data.pop("categories", None)
+            suppliers = validated_data.pop("suppliers", None)
+            for attr, value in validated_data.items():
+                setattr(locked, attr, value)
+            if validated_data:
+                try:
+                    locked.save(using=database, update_fields=[*validated_data, "update_date"])
+                except DjangoValidationError as exc:
+                    raise serializers.ValidationError(exc.message_dict)
+            if categories is not None:
+                locked.categories.set(categories)
+            if suppliers is not None:
+                locked.suppliers.set(suppliers)
+            return locked
 
 
 class ProductPublicSerializer(serializers.ModelSerializer):
-    """Serializer minimalista para catálogo público"""
+    """Información vendible sin cantidades exactas ni datos de proveedores."""
 
-    stock_available = serializers.SerializerMethodField()
+    stock_available = serializers.ReadOnlyField(source="is_available")
+    color_name = serializers.CharField(source="color.title", read_only=True)
+    size_name = serializers.CharField(source="size.title", read_only=True)
+    categories = serializers.SlugRelatedField(many=True, slug_field="name", read_only=True)
 
     class Meta:
         model = Product
-        fields = ["id", "name", "img", "stock_available"]
-
-    def get_stock_available(self, obj):
-        """Solo indica si hay stock disponible, no la cantidad exacta"""
-        return obj.stock > 0
+        fields = ["id", "name", "price", "img", "stock_available", "color_name", "size_name", "categories"]
 
 
-# Serializer principal que delega a los específicos
+class StockAdjustmentSerializer(serializers.Serializer):
+    action = serializers.ChoiceField(choices=["add", "reduce"])
+    quantity = StrictIntegerField(min_value=1, max_value=2147483647)
+
+
+class LowStockQuerySerializer(serializers.Serializer):
+    threshold = StrictIntegerField(min_value=1, max_value=2147483647, default=10)
+
+
 class ProductSerializer(ProductCreateUpdateSerializer):
-    """
-    Serializer principal que mantiene compatibilidad con código existente
-    pero usa las mejores prácticas implementadas en ProductCreateUpdateSerializer
-    """
+    """Alias compatible del serializer de escritura."""
 
     pass

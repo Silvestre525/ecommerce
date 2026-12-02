@@ -1,0 +1,93 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    services:
+      postgres:
+        image: postgres:15-alpine
+        env:
+          POSTGRES_DB: test_ecommerce_ci
+          POSTGRES_USER: ecommerce_ci
+          POSTGRES_PASSWORD: ci-only-disposable
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U ecommerce_ci -d test_ecommerce_ci"
+          --health-interval 5s --health-timeout 3s --health-retries 12
+      redis:
+        image: redis:7.4.7-alpine
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 5s --health-timeout 3s --health-retries 12
+    env:
+      APP_ENV: test
+      DEBUG: "false"
+      DJANGO_LOAD_DOTENV: "false"
+      DJANGO_SETTINGS_MODULE: core.test_postgres_settings
+      TEST_DB_NAME: test_ecommerce_ci
+      TEST_DB_USER: ecommerce_ci
+      TEST_DB_PASSWORD: ci-only-disposable
+      TEST_DB_HOST: 127.0.0.1
+      TEST_DB_PORT: "5432"
+      REDIS_HOST: 127.0.0.1
+      REDIS_PORT: "6379"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+      - name: Install dependencies
+        run: python -m pip install -r requirements.txt
+      - name: Install advisory scanner in an isolated environment
+        run: |
+          python -m venv /tmp/ecommerce-audit-tool
+          /tmp/ecommerce-audit-tool/bin/python -m pip install pip-audit==2.9.0
+      - name: Audit explicit dependency pins
+        run: /tmp/ecommerce-audit-tool/bin/pip-audit --no-deps --disable-pip -r requirements.txt --format json --output /tmp/ecommerce-direct-audit.json
+      - name: Audit installed dependency closure (including packaging tools)
+        run: |
+          python -m pip freeze --all > /tmp/ecommerce-installed-requirements.txt
+          /tmp/ecommerce-audit-tool/bin/pip-audit --no-deps --disable-pip -r /tmp/ecommerce-installed-requirements.txt --format json --output /tmp/ecommerce-installed-audit.json
+      - name: Lint maintained modules
+        run: ruff check core apps/order apps/billing scripts
+      - name: Check configuration
+        run: python manage.py check
+      - name: Check production security defaults (no database connection)
+        env:
+          APP_ENV: production
+          SECRET_KEY: ci-only-nonsecret-production-check-key-83b196c27dfe5042a79e610bddcf
+          ALLOWED_HOSTS: ci.example.invalid
+          SECURE_HSTS_INCLUDE_SUBDOMAINS: "true"
+          SECURE_HSTS_PRELOAD: "true"
+        run: python manage.py check --deploy --tag security --fail-level WARNING --settings core.settings
+      - name: Check migrations
+        run: |
+          python manage.py makemigrations --check --dry-run --noinput
+          python manage.py migrate --noinput
+      - name: Validate OpenAPI schema
+        run: python manage.py spectacular --validate --fail-on-warn --file /tmp/schema.yml
+      - name: Check disposable Redis service
+        run: python -c "import redis; assert redis.Redis(host='127.0.0.1', socket_connect_timeout=2, socket_timeout=2).ping()"
+      - name: Test (PostgreSQL including concurrency tests)
+        run: pytest --ds=core.test_postgres_settings --cov=core --cov=apps --cov-report=term-missing --cov-report=xml:/tmp/coverage.xml
+      - name: Upload advisory reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: dependency-audit-reports
+          path: |
+            /tmp/ecommerce-direct-audit.json
+            /tmp/ecommerce-installed-audit.json
+          if-no-files-found: warn

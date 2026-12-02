@@ -81,7 +81,7 @@ class Command(BaseCommand):
         self.stdout.write("\n👥 Configurando permisos para Visitante...")
 
         # Modelos que pueden ver (solo lectura)
-        models = [Product, Category, Suppliers]
+        models = [Product, Category]
         permissions_added = 0
 
         for model in models:
@@ -101,15 +101,19 @@ class Command(BaseCommand):
                     )
                 )
 
-        # Permisos especiales para visitantes (ver su propio perfil)
-        try:
-            person_view = Permission.objects.get(
+        # Own-profile access is enforced by the endpoint, not a global model permission.
+        visitante_group.permissions.remove(
+            *Permission.objects.filter(
                 content_type=ContentType.objects.get_for_model(Person),
                 codename="view_person",
             )
-            visitante_group.permissions.add(person_view)
-            permissions_added += 1
-        except Permission.DoesNotExist:
-            pass
+        )
+
+        visitante_group.permissions.remove(
+            *Permission.objects.filter(
+                content_type=ContentType.objects.get_for_model(Suppliers),
+                codename="view_suppliers",
+            )
+        )
 
         self.stdout.write(f"  ✓ {permissions_added} permisos asignados a Visitante")

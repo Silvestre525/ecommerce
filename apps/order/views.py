@@ -1,197 +1,105 @@
-import logging
-
-from django.shortcuts import render
+from drf_spectacular.utils import OpenApiParameter, extend_schema
 from django_filters.rest_framework import DjangoFilterBackend
-from drf_spectacular.utils import OpenApiParameter, OpenApiResponse, extend_schema
-from rest_framework import filters, status, viewsets
+from rest_framework import filters, mixins, status, viewsets
 from rest_framework.decorators import action
 from rest_framework.response import Response
 
-from ..utils.permissions import (
-    IsAdministrador,
-    IsAdministradorOrVisitante,
-    IsOwnerOrAdministrador,
-)
+from apps.utils.permissions import IsAdministrador, IsAdministradorOrVisitante, IsOwnerOrAdministrador
+
 from .models import Order
-from .serializers import OrderCreateSerializer, OrderDetailSerializer, OrderSerializer
+from .serializers import (
+    CancellationSerializer, ManualPaymentSerializer, OrderCreateSerializer,
+    OrderDetailSerializer, OrderSerializer, OrderTransitionSerializer,
+)
 from .services import OrderService
 
-logger = logging.getLogger(__name__)
 
-
-class OrderViewSet(viewsets.ModelViewSet):
-    """
-    ViewSet para gestión completa de órdenes/pedidos.
-
-    Sistema de permisos inteligente:
-    - Administradores: Pueden ver y gestionar todas las órdenes
-    - Visitantes: Solo pueden ver y gestionar sus propias órdenes
-    - Propietarios: Solo pueden acceder a sus órdenes específicas
-    """
-
-    filter_backends = [
-        DjangoFilterBackend,
-        filters.SearchFilter,
-        filters.OrderingFilter,
-    ]
-    filterset_fields = ["person"]
-    search_fields = ["person__name", "person__last_name"]
+@extend_schema(tags=["Órdenes"])
+class OrderViewSet(mixins.ListModelMixin, mixins.RetrieveModelMixin, viewsets.GenericViewSet):
+    serializer_class = OrderSerializer
+    filter_backends = [DjangoFilterBackend, filters.OrderingFilter]
+    filterset_fields = ["status"]
     ordering_fields = ["creation_date", "total"]
-    ordering = ["-creation_date"]
+    ordering = ["-creation_date", "-pk"]
 
     def get_queryset(self):
-        """
-        Filtra órdenes según el usuario
-        """
-        return Order.objects.with_details().for_user(self.request.user)
-
-    def get_serializer_class(self):
-        """
-        Devuelve diferentes serializers según la acción
-        """
-        if self.action == "create":
-            return OrderCreateSerializer
-        elif self.action == "retrieve":
-            return OrderDetailSerializer
-        return OrderSerializer
+        queryset = Order.objects.with_details().for_user(self.request.user)
+        if self.action in {"retrieve", "cancel", "transition", "record_payment"}:
+            queryset = queryset.prefetch_related("details", "events").select_related("payment")
+        return queryset
 
     def get_permissions(self):
-        """
-        Permisos básicos:
-        - create: Administradores y Visitantes
-        - update, partial_update, retrieve: Solo propietario o Administrador
-        - destroy: Solo Administradores
-        - list: Administradores (todas) o Visitantes (solo suyas)
-        - my_orders: Visitantes autenticados
-        """
-        if self.action == "create":
-            permission_classes = [IsAdministradorOrVisitante]
-        elif self.action in ["update", "partial_update", "retrieve"]:
-            permission_classes = [IsOwnerOrAdministrador]
-        elif self.action == "destroy":
-            permission_classes = [IsAdministrador]
-        elif self.action in ["list", "my_orders"]:
-            permission_classes = [IsAdministradorOrVisitante]
+        if self.action in {"record_payment", "transition"}:
+            classes = [IsAdministrador]
+        elif self.action in {"retrieve", "cancel"}:
+            classes = [IsOwnerOrAdministrador]
         else:
-            permission_classes = [IsAdministrador]
+            classes = [IsAdministradorOrVisitante]
+        return [permission() for permission in classes]
 
-        return [permission() for permission in permission_classes]
-
-    @extend_schema(
-        tags=["Órdenes"],
-        summary="Listar órdenes",
-        description="Lista órdenes del sistema. Administradores ven todas, Visitantes solo las suyas. **Privado:** Administrador o Visitante.",
-    )
-    def list(self, request, *args, **kwargs):
-        return super().list(request, *args, **kwargs)
-
-    @extend_schema(
-        tags=["Órdenes"],
-        summary="Ver detalle de orden",
-        description="Obtiene los detalles completos de una orden específica. **Privado:** Propietario o Administrador.",
-    )
-    def retrieve(self, request, *args, **kwargs):
-        return super().retrieve(request, *args, **kwargs)
+    def get_serializer_class(self):
+        return {
+            "create": OrderCreateSerializer,
+            "retrieve": OrderDetailSerializer,
+            "cancel": CancellationSerializer,
+            "transition": OrderTransitionSerializer,
+            "record_payment": ManualPaymentSerializer,
+        }.get(self.action, OrderSerializer)
 
     @extend_schema(
-        tags=["Órdenes"],
-        summary="Crear nueva orden",
-        description="Crea una nueva orden en el sistema. **Privado:** Administrador o Visitante.",
         request=OrderCreateSerializer,
-        responses={
-            201: OrderCreateSerializer,
-            400: OpenApiResponse(description="Datos inválidos"),
-        },
+        responses={201: OrderDetailSerializer, 200: OrderDetailSerializer},
+        parameters=[OpenApiParameter(
+            "Idempotency-Key", str, OpenApiParameter.HEADER, required=True,
+            description="Clave única por usuario y compra; reutilizar para reintentos del mismo contenido.",
+        )],
     )
-    def create(self, request, *args, **kwargs):
-        try:
-            OrderService.prepare_create_data(request.data, request.user)
-        except ValueError as e:
-            return Response(
-                {"error": str(e)},
-                status=status.HTTP_400_BAD_REQUEST,
-            )
+    def create(self, request):
+        serializer = self.get_serializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        order, created = OrderService.create_order(
+            user=request.user, idempotency_key=request.headers.get("Idempotency-Key"),
+            **serializer.validated_data,
+        )
+        return Response(
+            OrderDetailSerializer(order, context=self.get_serializer_context()).data,
+            status=status.HTTP_201_CREATED if created else status.HTTP_200_OK,
+            headers={"Idempotency-Replayed": "false" if created else "true", "Location": f"/api/order/{order.pk}/"},
+        )
 
-        response = super().create(request, *args, **kwargs)
-
-        if response.status_code == status.HTTP_201_CREATED:
-            orden_id = response.data.get("id")
-            email_usuario = request.user.email
-            OrderService.process_after_creation(orden_id, email_usuario)
-
-        return response
-
-    @extend_schema(
-        tags=["Órdenes"],
-        summary="Actualizar orden completa",
-        description="Actualiza completamente una orden existente. **Privado:** Propietario o Administrador.",
-        request=OrderCreateSerializer,
-        responses={
-            200: OrderCreateSerializer,
-            403: OpenApiResponse(
-                description="Sin permisos - solo propietario o administrador"
-            ),
-            404: OpenApiResponse(description="Orden no encontrada"),
-        },
-    )
-    def update(self, request, *args, **kwargs):
-        return super().update(request, *args, **kwargs)
-
-    @extend_schema(
-        tags=["Órdenes"],
-        summary="Actualizar orden parcialmente",
-        description="Actualiza parcialmente una orden existente. **Privado:** Propietario o Administrador.",
-        request=OrderCreateSerializer,
-        responses={
-            200: OrderCreateSerializer,
-            403: OpenApiResponse(
-                description="Sin permisos - solo propietario o administrador"
-            ),
-            404: OpenApiResponse(description="Orden no encontrada"),
-        },
-    )
-    def partial_update(self, request, *args, **kwargs):
-        return super().partial_update(request, *args, **kwargs)
-
-    @extend_schema(
-        tags=["Órdenes"],
-        summary="Eliminar orden",
-        description="Elimina permanentemente una orden del sistema. **Privado:** Solo Administradores.",
-        responses={
-            204: OpenApiResponse(description="Orden eliminada exitosamente"),
-            403: OpenApiResponse(description="Sin permisos - solo administradores"),
-            404: OpenApiResponse(description="Orden no encontrada"),
-        },
-    )
-    def destroy(self, request, *args, **kwargs):
-        return super().destroy(request, *args, **kwargs)
-
-    @extend_schema(
-        tags=["Órdenes"],
-        summary="Mis órdenes",
-        description="Obtiene todas las órdenes del usuario actual. **Privado:** Administrador o Visitante.",
-        responses={
-            200: OpenApiResponse(description="Lista de órdenes del usuario"),
-            400: OpenApiResponse(description="Error al obtener perfil de usuario"),
-        },
-    )
-    @action(
-        detail=False, methods=["get"], permission_classes=[IsAdministradorOrVisitante]
-    )
+    @extend_schema(responses=OrderSerializer(many=True))
+    @action(detail=False, methods=["get"])
     def my_orders(self, request):
-        try:
-            orders, message = OrderService.get_user_orders(request.user)
-            serializer = OrderSerializer(orders, many=True)
+        queryset = self.filter_queryset(OrderService.get_user_orders(request.user))
+        page = self.paginate_queryset(queryset)
+        if page is not None:
+            return self.get_paginated_response(OrderSerializer(page, many=True).data)
+        return Response(OrderSerializer(queryset, many=True).data)
 
-            return Response(
-                {
-                    "message": message,
-                    "count": orders.count(),
-                    "orders": serializer.data,
-                }
-            )
-        except ValueError as e:
-            return Response(
-                {"error": str(e)},
-                status=status.HTTP_400_BAD_REQUEST,
-            )
+    @extend_schema(request=CancellationSerializer, responses=OrderDetailSerializer)
+    @action(detail=True, methods=["post"])
+    def cancel(self, request, pk=None):
+        order = self.get_object()
+        serializer = self.get_serializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        order = OrderService.cancel_order(order.pk, actor=request.user, **serializer.validated_data)
+        return Response(OrderDetailSerializer(order).data)
+
+    @extend_schema(request=OrderTransitionSerializer, responses=OrderDetailSerializer)
+    @action(detail=True, methods=["post"])
+    def transition(self, request, pk=None):
+        order = self.get_object()
+        serializer = self.get_serializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        data = serializer.validated_data
+        order = OrderService.transition(order.pk, actor=request.user, target=data["status"], reason=data["reason"])
+        return Response(OrderDetailSerializer(order).data)
+
+    @extend_schema(request=ManualPaymentSerializer, responses=OrderDetailSerializer)
+    @action(detail=True, methods=["post"])
+    def record_payment(self, request, pk=None):
+        order = self.get_object()
+        serializer = self.get_serializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        order = OrderService.record_manual_payment(order.pk, actor=request.user, **serializer.validated_data)
+        return Response(OrderDetailSerializer(order).data)

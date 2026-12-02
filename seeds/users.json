@@ -1,0 +1,17 @@
+{
+  "development_only_password": "Demo-Only-Local-2026!",
+  "users": [
+    {
+      "username": "demo_admin",
+      "email": "demo_admin@example.invalid",
+      "group": "Administrador",
+      "person": {"name": "Demo", "last_name": "Administrador", "dni": "DEMO-ADMIN"}
+    },
+    {
+      "username": "demo_visitante",
+      "email": "demo_visitante@example.invalid",
+      "group": "Visitante",
+      "person": {"name": "Demo", "last_name": "Visitante", "dni": "DEMO-VISITANTE"}
+    }
+  ]
+}

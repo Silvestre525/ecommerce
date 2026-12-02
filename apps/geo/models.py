@@ -13,7 +13,7 @@ class Country(models.Model):
 class Province(models.Model):
     id = models.AutoField(primary_key=True, db_column='id_province')
     name = models.CharField(max_length=50, null=False, blank=False)
-    country = models.ForeignKey(Country, on_delete=models.CASCADE, db_column='province_country', related_name='provinces')
+    country = models.ForeignKey(Country, on_delete=models.PROTECT, db_column='province_country', related_name='provinces')
 
     class Meta:
         db_table = 'Province'
@@ -24,7 +24,7 @@ class Province(models.Model):
 class City(models.Model):
     id = models.AutoField(primary_key=True, db_column='id_city')
     name = models.CharField(max_length=50, null=False, blank=False)
-    province = models.ForeignKey(Province, on_delete=models.CASCADE, db_column='city_province', related_name='cities')
+    province = models.ForeignKey(Province, on_delete=models.PROTECT, db_column='city_province', related_name='cities')
 
     class Meta:
         db_table = 'City'

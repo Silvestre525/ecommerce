@@ -10,8 +10,8 @@ class CountrySerializer(serializers.ModelSerializer):
         model = Country
         fields = ["id", "name", "provinces_count"]
 
-    def get_provinces_count(self, obj):
-        return obj.provinces.count()
+    def get_provinces_count(self, obj) -> int:
+        return obj.provinces_count if hasattr(obj, "provinces_count") else obj.provinces.count()
 
 
 class ProvinceSerializer(serializers.ModelSerializer):
@@ -22,8 +22,8 @@ class ProvinceSerializer(serializers.ModelSerializer):
         model = Province
         fields = ["id", "name", "country", "country_name", "cities_count"]
 
-    def get_cities_count(self, obj):
-        return obj.cities.count()
+    def get_cities_count(self, obj) -> int:
+        return obj.cities_count if hasattr(obj, "cities_count") else obj.cities.count()
 
 
 class CitySerializer(serializers.ModelSerializer):
@@ -42,7 +42,7 @@ class CitySerializer(serializers.ModelSerializer):
             "full_location",
         ]
 
-    def get_full_location(self, obj):
+    def get_full_location(self, obj) -> str:
         return f"{obj.name}, {obj.province.name}, {obj.province.country.name}"
 
 

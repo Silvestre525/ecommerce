@@ -8,7 +8,7 @@ class ProductQuerySet(models.QuerySet):
 
     def get_available_products(self):
         """Devuelve productos disponibles (activos y con stock)"""
-        return self.filter(is_active=True, stock__gt=0)
+        return self.filter(is_active=True, stock__gt=0, price__gt=0)
 
     def get_low_stock_products(self, threshold=10):
         """Devuelve productos con stock bajo pero mayor a 0"""

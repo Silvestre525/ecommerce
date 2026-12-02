@@ -1,11 +1,14 @@
 #!/bin/sh
+set -eu
+umask 027
 
-# Espera a que la base de datos esté lista antes de continuar.
-#El script wait-for-postgres.sh esperará y luego ejecutará el comando que se le pase.
-/wait-for-postgres.sh "$DB_HOST" "echo 'Aplicando migraciones de la base de datos...'"
-/wait-for-postgres.sh "$DB_HOST" "python manage.py migrate"
+if [ "$#" -eq 0 ]; then
+    echo "entrypoint: a command is required" >&2
+    exit 2
+fi
 
-# Ejecuta el comando pasado a este script.
-# En el Dockerfile, será `python manage.py runserver...` por defecto.
-# Esto permite que docker-compose también pueda pasar otros comandos si es necesario (ej. un shell).
-exec "$@"
+# Dependency waiting is opt-in; migrations/collectstatic belong to separate jobs.
+case "${WAIT_FOR_DB:-false}" in
+    1|true|yes|on) exec /wait-for-postgres.sh "$@" ;;
+    *) exec "$@" ;;
+esac

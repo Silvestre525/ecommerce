@@ -7,7 +7,7 @@ from rest_framework import filters, status, viewsets
 from rest_framework.permissions import AllowAny
 from rest_framework.response import Response
 
-from ..utils.permissions import IsAdministrador, IsAdministradorOrVisitante
+from ..utils.permissions import IsAdministrador
 from .models import Suppliers
 from .serializers import suppliersSerializer
 
@@ -20,45 +20,29 @@ class SuppliersViewSet(viewsets.ModelViewSet):
 
     Permite administrar proveedores del sistema:
     - Administradores: Acceso completo (crear, leer, actualizar, eliminar)
-    - Visitantes: Solo lectura (listar y ver detalles)
+    - Visitantes y público: Sin acceso a datos de contacto de proveedores
     """
 
     serializer_class = suppliersSerializer
+    permission_classes = [IsAdministrador]
     filter_backends = [
         DjangoFilterBackend,
         filters.SearchFilter,
         filters.OrderingFilter,
     ]
-    filterset_fields = ["city"]
+    filterset_fields = ["city", "is_active"]
     search_fields = ["company_name", "contact_person", "contact_email"]
     ordering_fields = ["company_name"]
-    ordering = ["company_name"]
+    ordering = ["company_name", "pk"]
 
     def get_queryset(self):
-        """
-        Filtra solo proveedores activos
-        """
-        return Suppliers.objects.with_details().active()
-
-    def get_permissions(self):
-        """
-        Permisos básicos:
-        - create, update, partial_update, destroy: Solo Administradores
-        - list, retrieve: Administradores y Visitantes
-        """
-        if self.action in ["create", "update", "partial_update", "destroy"]:
-            permission_classes = [IsAdministrador]
-        elif self.action in ["list", "retrieve"]:
-            permission_classes = [IsAdministradorOrVisitante]
-        else:
-            permission_classes = [IsAdministrador]
-
-        return [permission() for permission in permission_classes]
+        """Los administradores también pueden gestionar proveedores inactivos."""
+        return Suppliers.objects.with_details()
 
     @extend_schema(
         tags=["Proveedores"],
         summary="Listar proveedores",
-        description="Lista todos los proveedores activos del sistema. **Privado:** Administrador o Visitante.",
+        description="Lista proveedores del sistema. **Privado:** Solo Administradores.",
     )
     def list(self, request, *args, **kwargs):
         return super().list(request, *args, **kwargs)
@@ -66,7 +50,7 @@ class SuppliersViewSet(viewsets.ModelViewSet):
     @extend_schema(
         tags=["Proveedores"],
         summary="Ver detalle de proveedor",
-        description="Obtiene los detalles completos de un proveedor específico. **Privado:** Administrador o Visitante.",
+        description="Obtiene los detalles completos de un proveedor específico. **Privado:** Solo Administradores.",
     )
     def retrieve(self, request, *args, **kwargs):
         return super().retrieve(request, *args, **kwargs)

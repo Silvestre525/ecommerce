@@ -9,4 +9,4 @@ class CategoryService:
     """
     @staticmethod
     def get_public_list():
-        return Category.objects.active().values("id", "name", "description")
+        return Category.objects.active().values("id", "name", "description").order_by("name", "pk")

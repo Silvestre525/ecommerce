@@ -1,0 +1,48 @@
+{
+  "colors": ["Demo azul", "Demo negro"],
+  "sizes": ["Demo M", "Demo L"],
+  "categories": [
+    {"name": "DEMO - Ropa", "description": "Catálogo de desarrollo"},
+    {"name": "DEMO - Accesorios", "description": "Accesorios de desarrollo"}
+  ],
+  "suppliers": [
+    {
+      "company_name": "DEMO - Proveedor local",
+      "contact_person": "Contacto demo",
+      "contact_email": "demo_supplier@example.invalid",
+      "adress": "Dirección ficticia de desarrollo"
+    }
+  ],
+  "products": [
+    {
+      "name": "DEMO - Camiseta",
+      "price": "2500.00",
+      "stock": 20,
+      "is_active": true,
+      "color": "Demo azul",
+      "size": "Demo M",
+      "categories": ["DEMO - Ropa"],
+      "suppliers": ["DEMO - Proveedor local"]
+    },
+    {
+      "name": "DEMO - Stock bajo",
+      "price": "1250.50",
+      "stock": 3,
+      "is_active": true,
+      "color": "Demo negro",
+      "size": "Demo L",
+      "categories": ["DEMO - Accesorios"],
+      "suppliers": ["DEMO - Proveedor local"]
+    },
+    {
+      "name": "DEMO - Agotado",
+      "price": "999.99",
+      "stock": 0,
+      "is_active": true,
+      "color": "Demo azul",
+      "size": "Demo L",
+      "categories": ["DEMO - Ropa"],
+      "suppliers": ["DEMO - Proveedor local"]
+    }
+  ]
+}

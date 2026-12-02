@@ -6,6 +6,7 @@ from drf_spectacular.utils import OpenApiParameter, OpenApiResponse, extend_sche
 from rest_framework import filters, status, viewsets
 from rest_framework.decorators import action
 from rest_framework.permissions import AllowAny
+from rest_framework.pagination import PageNumberPagination
 from rest_framework.response import Response
 
 from ..utils.permissions import IsAdministrador, IsAdministradorOrVisitante
@@ -14,6 +15,12 @@ from .serializers import CategorySerializer
 from .services import CategoryService
 
 logger = logging.getLogger(__name__)
+
+
+class CategoryPagination(PageNumberPagination):
+    page_size = 20
+    page_size_query_param = "page_size"
+    max_page_size = 100
 
 
 class CategoryViewSet(viewsets.ModelViewSet):
@@ -27,6 +34,7 @@ class CategoryViewSet(viewsets.ModelViewSet):
     """
 
     serializer_class = CategorySerializer
+    pagination_class = CategoryPagination
     filter_backends = [
         DjangoFilterBackend,
         filters.SearchFilter,
@@ -34,12 +42,18 @@ class CategoryViewSet(viewsets.ModelViewSet):
     ]
     search_fields = ["name", "description"]
     ordering_fields = ["name"]
-    ordering = ["name"]
+    ordering = ["name", "pk"]
+    filterset_fields = ["is_active"]
 
     def get_queryset(self):
         """
         Filtra solo categorías activas
         """
+        if self.action != "public_list" and (
+            self.action in ["update", "partial_update", "destroy"]
+            or (self.request.user.is_authenticated and self.request.user.groups.filter(name="Administrador").exists())
+        ):
+            return Category.objects.all()
         return Category.objects.active()
 
     def get_permissions(self):
@@ -156,11 +170,8 @@ class CategoryViewSet(viewsets.ModelViewSet):
     @action(detail=False, methods=["get"], permission_classes=[AllowAny])
     def public_list(self, request):
         categories = CategoryService.get_public_list()
-
-        return Response(
-            {
-                "message": "Lista pública de categorías",
-                "count": len(categories),
-                "categories": list(categories),
-            }
-        )
+        page = self.paginate_queryset(categories)
+        response = self.get_paginated_response(list(page))
+        response.data["categories"] = response.data["results"]
+        response.data["message"] = "Lista pública de categorías"
+        return response

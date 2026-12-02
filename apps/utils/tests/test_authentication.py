@@ -1,259 +1,169 @@
+import logging
+from datetime import timedelta
+
 import pytest
-from django.contrib.auth.models import User
+from django.conf import settings as django_settings
+from django.contrib.auth import get_user_model
 from django.test import RequestFactory
+from django.utils import timezone
 from rest_framework.authtoken.models import Token
 from rest_framework.exceptions import AuthenticationFailed
+from rest_framework.test import APIClient
 
-from apps.utils.authentication import (
-    BearerTokenAuthentication,
-    FlexibleTokenAuthentication,
-)
+from apps.utils.authentication import BearerTokenAuthentication, FlexibleTokenAuthentication
+from apps.utils.token_policy import get_auth_token_ttl
 
 
 @pytest.fixture
 def user():
-    """Usuario de prueba"""
-    return User.objects.create_user(username="testuser", password="testpass")
+    return get_user_model().objects.create_user(username="testuser", password="Strong-Test-Password!")
 
 
 @pytest.fixture
 def token(user):
-    """Token de prueba"""
-    token, created = Token.objects.get_or_create(user=user)
-    return token
-
-
-@pytest.fixture
-def request_factory():
-    """Factory para crear requests de prueba"""
-    return RequestFactory()
+    return Token.objects.create(user=user)
 
 
 @pytest.mark.django_db
-class TestFlexibleTokenAuthentication:
-    """Tests para FlexibleTokenAuthentication"""
-
-    def test_authenticate_with_token_prefix(self, request_factory, user, token):
-        """Test: Autenticación con prefijo 'Token'"""
-        auth = FlexibleTokenAuthentication()
-
-        request = request_factory.get("/")
-        request.META["HTTP_AUTHORIZATION"] = f"Token {token.key}"
-
-        result = auth.authenticate(request)
-
-        assert result is not None
-        assert result[0] == user
-        assert result[1] == token
-
-    def test_authenticate_with_bearer_prefix(self, request_factory, user, token):
-        """Test: Autenticación con prefijo 'Bearer'"""
-        auth = FlexibleTokenAuthentication()
-
-        request = request_factory.get("/")
-        request.META["HTTP_AUTHORIZATION"] = f"Bearer {token.key}"
-
-        result = auth.authenticate(request)
-
-        assert result is not None
-        assert result[0] == user
-        assert result[1] == token
-
-    def test_authenticate_without_prefix(self, request_factory, user, token):
-        """Test: Autenticación solo con token (sin prefijo)"""
-        auth = FlexibleTokenAuthentication()
-
-        request = request_factory.get("/")
-        request.META["HTTP_AUTHORIZATION"] = token.key
-
-        result = auth.authenticate(request)
-
-        assert result is not None
-        assert result[0] == user
-        assert result[1] == token
-
-    def test_authenticate_no_header(self, request_factory):
-        """Test: Sin header de autorización"""
-        auth = FlexibleTokenAuthentication()
-
-        request = request_factory.get("/")
-
-        result = auth.authenticate(request)
-
-        assert result is None
-
-    def test_authenticate_empty_header(self, request_factory):
-        """Test: Header de autorización vacío"""
-        auth = FlexibleTokenAuthentication()
-
-        request = request_factory.get("/")
-        request.META["HTTP_AUTHORIZATION"] = ""
-
-        result = auth.authenticate(request)
-
-        assert result is None
-
-    def test_authenticate_invalid_token(self, request_factory):
-        """Test: Token inválido"""
-        auth = FlexibleTokenAuthentication()
-
-        request = request_factory.get("/")
-        request.META["HTTP_AUTHORIZATION"] = "Token invalid_token_123"
-
-        result = auth.authenticate(request)
-
-        assert result is None
-
-    def test_authenticate_malformed_header(self, request_factory):
-        """Test: Header malformado"""
-        auth = FlexibleTokenAuthentication()
-
-        request = request_factory.get("/")
-        request.META["HTTP_AUTHORIZATION"] = "InvalidFormat"
-
-        result = auth.authenticate(request)
-
-        assert result is None
-
-    def test_authenticate_too_short_token(self, request_factory):
-        """Test: Token demasiado corto (sin prefijo)"""
-        auth = FlexibleTokenAuthentication()
-
-        request = request_factory.get("/")
-        request.META["HTTP_AUTHORIZATION"] = "short"  # Menos de 20 caracteres
-
-        result = auth.authenticate(request)
-
-        assert result is None
-
-    def test_case_insensitive_prefixes(self, request_factory, user, token):
-        """Test: Los prefijos no son sensibles a mayúsculas/minúsculas"""
-        auth = FlexibleTokenAuthentication()
-
-        # Probar diferentes combinaciones de caso
-        test_cases = [
-            f"token {token.key}",
-            f"TOKEN {token.key}",
-            f"bearer {token.key}",
-            f"BEARER {token.key}",
-            f"Token {token.key}",
-            f"Bearer {token.key}",
-        ]
-
-        for auth_header in test_cases:
-            request = request_factory.get("/")
-            request.META["HTTP_AUTHORIZATION"] = auth_header
-
-            result = auth.authenticate(request)
-
-            assert result is not None, f"Failed for header: {auth_header}"
-            assert result[0] == user
-            assert result[1] == token
+@pytest.mark.parametrize("auth_class", [BearerTokenAuthentication, FlexibleTokenAuthentication])
+@pytest.mark.parametrize("prefix", ["Token", "Bearer", "token", "bEaReR"])
+def test_supported_schemes(auth_class, prefix, user, token):
+    request = RequestFactory().get("/", HTTP_AUTHORIZATION=f"{prefix} {token.key}")
+    assert auth_class().authenticate(request) == (user, token)
+    assert auth_class().authenticate_header(request) == "Token"
 
 
 @pytest.mark.django_db
-class TestBearerTokenAuthentication:
-    """Tests para BearerTokenAuthentication"""
-
-    def test_authenticate_with_token_keyword(self, request_factory, user, token):
-        """Test: Autenticación con keyword 'Token'"""
-        auth = BearerTokenAuthentication()
-
-        request = request_factory.get("/")
-        request.META["HTTP_AUTHORIZATION"] = f"Token {token.key}"
-
-        result = auth.authenticate(request)
-
-        assert result is not None
-        assert result[0] == user
-        assert result[1] == token
-
-    def test_authenticate_with_bearer_keyword(self, request_factory, user, token):
-        """Test: Autenticación con keyword 'Bearer'"""
-        auth = BearerTokenAuthentication()
-
-        request = request_factory.get("/")
-        request.META["HTTP_AUTHORIZATION"] = f"Bearer {token.key}"
-
-        result = auth.authenticate(request)
-
-        assert result is not None
-        assert result[0] == user
-        assert result[1] == token
-
-    def test_authenticate_no_credentials(self, request_factory):
-        """Test: Error cuando solo se proporciona el keyword"""
-        auth = BearerTokenAuthentication()
-
-        request = request_factory.get("/")
-        request.META["HTTP_AUTHORIZATION"] = "Token"
-
-        with pytest.raises(AuthenticationFailed, match="No credentials provided"):
-            auth.authenticate(request)
-
-    def test_authenticate_too_many_parts(self, request_factory):
-        """Test: Error cuando hay demasiadas partes en el header"""
-        auth = BearerTokenAuthentication()
-
-        request = request_factory.get("/")
-        request.META["HTTP_AUTHORIZATION"] = "Token part1 part2 part3"
-
-        with pytest.raises(AuthenticationFailed, match="should not contain spaces"):
-            auth.authenticate(request)
-
-    def test_authenticate_invalid_unicode(self, request_factory):
-        """Test: Error con caracteres unicode inválidos"""
-        auth = BearerTokenAuthentication()
-
-        request = request_factory.get("/")
-        # Simular bytes inválidos
-        request.META["HTTP_AUTHORIZATION"] = "Token \xff\xfe"
-
-        with pytest.raises(AuthenticationFailed, match="invalid characters"):
-            auth.authenticate(request)
-
-    def test_authenticate_wrong_keyword(self, request_factory):
-        """Test: Keyword no soportado"""
-        auth = BearerTokenAuthentication()
-
-        request = request_factory.get("/")
-        request.META["HTTP_AUTHORIZATION"] = "Basic somebase64string"
-
-        result = auth.authenticate(request)
-
-        assert result is None
+def test_raw_compatibility_is_exact(user, token):
+    request = RequestFactory().get("/", HTTP_AUTHORIZATION=token.key)
+    assert FlexibleTokenAuthentication().authenticate(request) == (user, token)
+    assert BearerTokenAuthentication().authenticate(request) is None
+    for value in ("short", "x" * 40, "a" * 39, "a" * 41, f" {token.key}"):
+        invalid_request = RequestFactory().get("/", HTTP_AUTHORIZATION=value)
+        assert FlexibleTokenAuthentication().authenticate(invalid_request) is None
 
 
 @pytest.mark.django_db
-class TestAuthenticationIntegration:
-    """Tests de integración para verificar que la autenticación funciona en endpoints reales"""
+@pytest.mark.parametrize("auth_class", [BearerTokenAuthentication, FlexibleTokenAuthentication])
+@pytest.mark.parametrize("header", ["Token", "Bearer", "Token one two", "Bearer invalid", "Token " + "a" * 40])
+def test_invalid_credentials_fail_closed(auth_class, header):
+    request = RequestFactory().get("/", HTTP_AUTHORIZATION=header)
+    with pytest.raises(AuthenticationFailed):
+        auth_class().authenticate(request)
 
-    def test_product_list_with_token_auth(self, request_factory, user, token):
-        """Test: Endpoint de productos con autenticación Token"""
-        from apps.product.views import ProductViewSet
 
-        request = request_factory.get("/api/product/")
-        request.META["HTTP_AUTHORIZATION"] = f"Token {token.key}"
-        request.user = user  # Simular usuario autenticado
+@pytest.mark.parametrize("auth_class", [BearerTokenAuthentication, FlexibleTokenAuthentication])
+@pytest.mark.parametrize("header", ["Token \u2603", "B\u00e9arer abc", b"Token \xff\xfe", "Token \ud800"])
+def test_unicode_is_controlled(auth_class, header):
+    request = RequestFactory().get("/")
+    request.META["HTTP_AUTHORIZATION"] = header
+    with pytest.raises(AuthenticationFailed, match="invalid characters"):
+        auth_class().authenticate(request)
 
-        view = ProductViewSet()
-        view.request = request
-        view.format_kwarg = None
 
-        # Verificar que el usuario está autenticado
-        assert request.user == user
+@pytest.mark.parametrize("header", ["", "Basic dXNlcjpwYXNz"])
+def test_missing_or_other_authentication(header):
+    request = RequestFactory().get("/", HTTP_AUTHORIZATION=header)
+    assert FlexibleTokenAuthentication().authenticate(request) is None
 
-    def test_product_list_with_bearer_auth(self, request_factory, user, token):
-        """Test: Endpoint de productos con autenticación Bearer"""
-        from apps.product.views import ProductViewSet
 
-        request = request_factory.get("/api/product/")
-        request.META["HTTP_AUTHORIZATION"] = f"Bearer {token.key}"
-        request.user = user  # Simular usuario autenticado
+@pytest.mark.django_db
+def test_inactive_users_rejected(user, token):
+    user.is_active = False
+    user.save()
+    request = RequestFactory().get("/", HTTP_AUTHORIZATION=f"Bearer {token.key}")
+    with pytest.raises(AuthenticationFailed):
+        FlexibleTokenAuthentication().authenticate(request)
 
-        view = ProductViewSet()
-        view.request = request
-        view.format_kwarg = None
 
-        # Verificar que el usuario está autenticado
-        assert request.user == user
+@pytest.mark.django_db
+def test_credentials_never_logged(token, caplog):
+    request = RequestFactory().get("/", HTTP_AUTHORIZATION=f"Bearer {token.key}")
+    with caplog.at_level(logging.DEBUG, logger="apps.utils.authentication"):
+        FlexibleTokenAuthentication().authenticate(request)
+    assert token.key not in caplog.text
+    assert "Authorization" not in caplog.text
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("prefix", ["Token ", "Bearer ", ""])
+def test_real_profile_endpoint_authentication(prefix, user, token):
+    response = APIClient().get("/api/profile/", HTTP_AUTHORIZATION=f"{prefix}{token.key}")
+    assert response.status_code == 200
+    assert response.data["username"] == user.username
+
+
+@pytest.mark.django_db
+def test_real_endpoint_rejects_invalid_unicode():
+    response = APIClient().get("/api/profile/", HTTP_AUTHORIZATION="Bearer \u2603")
+    assert response.status_code == 401
+
+
+@pytest.mark.django_db
+def test_profile_requires_credentials():
+    assert APIClient().get("/api/profile/").status_code == 401
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("auth_class,prefix", [
+    (BearerTokenAuthentication, "Token "),
+    (BearerTokenAuthentication, "Bearer "),
+    (FlexibleTokenAuthentication, "Token "),
+    (FlexibleTokenAuthentication, "Bearer "),
+    (FlexibleTokenAuthentication, ""),
+])
+@pytest.mark.parametrize("age,expired", [(86399, False), (86400, True), (86401, True)])
+def test_token_expiry_boundary_is_shared_and_never_deletes(auth_class, prefix, age, expired, user, token, settings, monkeypatch):
+    settings.AUTH_TOKEN_TTL_SECONDS = 86400
+    now = timezone.now()
+    Token.objects.filter(pk=token.pk).update(created=now - timedelta(seconds=age))
+    token.refresh_from_db()
+    monkeypatch.setattr("apps.utils.token_policy.timezone.now", lambda: now)
+    request = RequestFactory().get("/", HTTP_AUTHORIZATION=f"{prefix}{token.key}")
+    if expired:
+        with pytest.raises(AuthenticationFailed) as error:
+            auth_class().authenticate(request)
+        assert str(error.value) == "Invalid token."
+    else:
+        assert auth_class().authenticate(request) == (user, token)
+    assert Token.objects.filter(key=token.key, created=token.created).exists()
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("prefix", ["Token ", "Bearer ", ""])
+@pytest.mark.parametrize("age,expected", [(30, 200), (61, 401)])
+def test_real_endpoint_honors_configured_token_ttl(prefix, age, expected, token, settings):
+    settings.AUTH_TOKEN_TTL_SECONDS = 60
+    Token.objects.filter(pk=token.pk).update(created=timezone.now() - timedelta(seconds=age))
+    response = APIClient().get("/api/profile/", HTTP_AUTHORIZATION=f"{prefix}{token.key}")
+    assert response.status_code == expected
+    if expected == 401:
+        assert response.data == {"detail": "Invalid token."}
+    assert Token.objects.filter(key=token.key).exists()
+
+
+@pytest.mark.django_db
+def test_changing_ttl_applies_without_mutating_existing_token(token, settings):
+    Token.objects.filter(pk=token.pk).update(created=timezone.now() - timedelta(seconds=120))
+    settings.AUTH_TOKEN_TTL_SECONDS = 60
+    with pytest.raises(AuthenticationFailed):
+        FlexibleTokenAuthentication().authenticate_credentials(token.key)
+    settings.AUTH_TOKEN_TTL_SECONDS = 180
+    assert FlexibleTokenAuthentication().authenticate_credentials(token.key)[1].key == token.key
+    assert Token.objects.filter(key=token.key).exists()
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("auth_class", [BearerTokenAuthentication, FlexibleTokenAuthentication])
+@pytest.mark.parametrize("invalid", [None, True, False, "86400", "secret-invalid-config", 0, -1, 59, 60.0, float("inf"), 10 ** 100])
+def test_invalid_ttl_fails_closed_without_disclosing_configuration(auth_class, invalid, token, settings):
+    settings.AUTH_TOKEN_TTL_SECONDS = invalid
+    with pytest.raises(AuthenticationFailed) as error:
+        auth_class().authenticate_credentials(token.key)
+    assert str(error.value) == "Invalid token."
+    assert Token.objects.filter(key=token.key).exists()
+
+
+def test_token_ttl_default_is_24_hours(monkeypatch):
+    monkeypatch.delattr(django_settings, "AUTH_TOKEN_TTL_SECONDS", raising=False)
+    assert get_auth_token_ttl() == timedelta(hours=24)

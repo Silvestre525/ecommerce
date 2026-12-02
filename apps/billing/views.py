@@ -1,3 +1,5 @@
-from django.shortcuts import render
+"""Billing has no public routes.
 
-# Create your views here.
+Explicit emission/reconciliation currently use admin-authorized internal services.
+Do not wire these operations to checkout, signals, or an unauthenticated endpoint.
+"""

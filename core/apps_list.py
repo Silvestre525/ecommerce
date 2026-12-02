@@ -1,4 +1,6 @@
 APPS = [
+    "core",  # Demo command guards take precedence over domain commands.
+    "corsheaders",
     "daphne",
     "channels",
     "django.contrib.admin",

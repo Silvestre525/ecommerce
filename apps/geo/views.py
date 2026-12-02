@@ -1,11 +1,13 @@
 import logging
 
-from django.shortcuts import render
+from django.db.models import Count, Prefetch
+from django.db.models.deletion import ProtectedError
 from django_filters.rest_framework import DjangoFilterBackend
 from drf_spectacular.utils import OpenApiParameter, OpenApiResponse, extend_schema
 from rest_framework import filters, status, viewsets
 from rest_framework.decorators import action
 from rest_framework.permissions import AllowAny
+from rest_framework.pagination import PageNumberPagination
 from rest_framework.response import Response
 
 from ..utils.permissions import IsAdministrador, IsAdministradorOrVisitante
@@ -23,7 +25,32 @@ from .services import GeoService
 logger = logging.getLogger(__name__)
 
 
-class CountryViewSet(viewsets.ModelViewSet):
+class GeoPagination(PageNumberPagination):
+    page_size = 50
+    page_size_query_param = "page_size"
+    max_page_size = 100
+
+
+class GeoViewSet(viewsets.ModelViewSet):
+    pagination_class = GeoPagination
+
+    def destroy(self, request, *args, **kwargs):
+        try:
+            return super().destroy(request, *args, **kwargs)
+        except ProtectedError:
+            return Response(
+                {"detail": "La ubicación tiene referencias protegidas y no puede eliminarse."},
+                status=status.HTTP_409_CONFLICT,
+            )
+
+    def values_page(self, queryset, key, **metadata):
+        page = self.paginate_queryset(queryset)
+        response = self.get_paginated_response(list(page))
+        response.data.update({key: response.data["results"], **metadata})
+        return response
+
+
+class CountryViewSet(GeoViewSet):
     """
     ViewSet para gestión de países.
 
@@ -31,7 +58,16 @@ class CountryViewSet(viewsets.ModelViewSet):
     y direcciones de envío. La mayoría de endpoints son públicos.
     """
 
-    queryset = Country.objects.all()
+    queryset = Country.objects.annotate(provinces_count=Count("provinces"))
+
+    def get_queryset(self):
+        queryset = super().get_queryset()
+        if self.action == "retrieve":
+            queryset = queryset.prefetch_related(Prefetch(
+                "provinces",
+                queryset=Province.objects.select_related("country").annotate(cities_count=Count("cities")),
+            ))
+        return queryset
     filter_backends = [
         DjangoFilterBackend,
         filters.SearchFilter,
@@ -77,16 +113,10 @@ class CountryViewSet(viewsets.ModelViewSet):
     def public_list(self, request):
         countries = GeoService.get_public_countries()
 
-        return Response(
-            {
-                "message": "Lista pública de países",
-                "count": len(countries),
-                "countries": list(countries),
-            }
-        )
+        return self.values_page(countries, "countries")
 
 
-class ProvinceViewSet(viewsets.ModelViewSet):
+class ProvinceViewSet(GeoViewSet):
     """
     ViewSet para gestión de provincias/estados.
 
@@ -94,7 +124,13 @@ class ProvinceViewSet(viewsets.ModelViewSet):
     formularios de direcciones.
     """
 
-    queryset = Province.objects.select_related("country")
+    queryset = Province.objects.select_related("country").annotate(cities_count=Count("cities"))
+
+    def get_queryset(self):
+        queryset = super().get_queryset()
+        if self.action == "retrieve":
+            queryset = queryset.prefetch_related("country__provinces", "cities__province__country")
+        return queryset
     filter_backends = [
         DjangoFilterBackend,
         filters.SearchFilter,
@@ -147,13 +183,7 @@ class ProvinceViewSet(viewsets.ModelViewSet):
 
         try:
             country, provinces = GeoService.get_provinces_by_country(country_id)
-            return Response(
-                {
-                    "country": {"id": country.id, "name": country.name},
-                    "provinces": list(provinces),
-                    "count": len(provinces),
-                }
-            )
+            return self.values_page(provinces, "provinces", country={"id": country.id, "name": country.name})
         except ValueError as e:
             return Response(
                 {"error": str(e)},
@@ -165,7 +195,7 @@ class ProvinceViewSet(viewsets.ModelViewSet):
             )
 
 
-class CityViewSet(viewsets.ModelViewSet):
+class CityViewSet(GeoViewSet):
     """
     ViewSet para gestión de ciudades.
 
@@ -174,6 +204,12 @@ class CityViewSet(viewsets.ModelViewSet):
     """
 
     queryset = City.objects.select_related("province", "province__country")
+
+    def get_queryset(self):
+        queryset = super().get_queryset()
+        if self.action == "retrieve":
+            queryset = queryset.prefetch_related("province__country__provinces", "province__cities__province__country")
+        return queryset
     filter_backends = [
         DjangoFilterBackend,
         filters.SearchFilter,
@@ -229,17 +265,9 @@ class CityViewSet(viewsets.ModelViewSet):
 
         try:
             province, cities = GeoService.get_cities_by_province(province_id)
-            return Response(
-                {
-                    "province": {
-                        "id": province.id,
-                        "name": province.name,
-                        "country_name": province.country.name,
-                    },
-                    "cities": list(cities),
-                    "count": len(cities),
-                }
-            )
+            return self.values_page(cities, "cities", province={
+                "id": province.id, "name": province.name, "country_name": province.country.name,
+            })
         except ValueError as e:
             return Response(
                 {"error": str(e)},
@@ -267,13 +295,7 @@ class CityViewSet(viewsets.ModelViewSet):
 
         try:
             country, cities = GeoService.get_cities_by_country(country_id)
-            return Response(
-                {
-                    "country": {"id": country.id, "name": country.name},
-                    "cities": list(cities),
-                    "count": len(cities),
-                }
-            )
+            return self.values_page(cities, "cities", country={"id": country.id, "name": country.name})
         except ValueError as e:
             return Response(
                 {"error": str(e)},

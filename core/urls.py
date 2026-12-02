@@ -26,7 +26,11 @@ from drf_spectacular.views import (
     SpectacularSwaggerView,
 )
 
+from core.health import live, ready
+
 urlpatterns = [
+    path("health/live/", live, name="health-live"),
+    path("health/ready/", ready, name="health-ready"),
     path("", RedirectView.as_view(url="/api/docs/", permanent=False)),
     path("admin/", admin.site.urls),
     path("api/product/", include("apps.product.urls")),

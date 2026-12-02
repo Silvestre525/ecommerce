@@ -12,15 +12,16 @@ https://docs.djangoproject.com/en/5.2/ref/settings/
 
 import os
 from pathlib import Path
-from re import ASCII
-from ssl import CHANNEL_BINDING_TYPES
 
+from django.core.exceptions import ImproperlyConfigured
 from dotenv import load_dotenv
 
 from core.apps_list import APPS
+from core.environment import env_bool, env_int, env_list
 
-# Carga el archivo .env (busca en la raíz del proyecto)
-load_dotenv(Path(__file__).resolve().parent.parent / ".env")
+# Containers receive variables from the orchestrator; tests disable dotenv entirely.
+if env_bool("DJANGO_LOAD_DOTENV", True):
+    load_dotenv(Path(__file__).resolve().parent.parent / ".env")
 
 
 # Build paths inside the project like this: BASE_DIR / 'subdir'.
@@ -30,16 +31,47 @@ BASE_DIR = Path(__file__).resolve().parent.parent
 # Quick-start development settings - unsuitable for production
 # See https://docs.djangoproject.com/en/5.2/howto/deployment/checklist/
 
-# SECURITY WARNING: keep the secret key used in production secret!
-SECRET_KEY = os.getenv("SECRET_KEY", "django-insecure-default-key-change-me")
+APP_ENV = os.getenv("APP_ENV", "development").strip().lower()
+IS_PRODUCTION = APP_ENV not in {"development", "test"}
+DEBUG = env_bool("DEBUG", False)
+if IS_PRODUCTION and DEBUG:
+    raise ImproperlyConfigured("DEBUG must be false outside development/test")
 
-# SECURITY WARNING: don't run with debug turned on in production!
-DEBUG = True
+SECRET_KEY = os.getenv("SECRET_KEY", "").strip()
+if not SECRET_KEY:
+    # A missing APP_ENV must not silently activate the development key.
+    if os.getenv("APP_ENV", "").strip().lower() in {"development", "test"}:
+        SECRET_KEY = "django-insecure-explicit-development-only-not-for-deployment"
+    else:
+        raise ImproperlyConfigured("SECRET_KEY is required; local fallback requires explicit APP_ENV=development/test")
+if IS_PRODUCTION and (len(SECRET_KEY) < 50 or SECRET_KEY.startswith("django-insecure-")):
+    raise ImproperlyConfigured("SECRET_KEY must be a strong key of at least 50 characters")
 
-ALLOWED_HOSTS = [
-    "127.0.0.1",
-    "localhost",
-]
+ALLOWED_HOSTS = env_list("ALLOWED_HOSTS", "localhost,127.0.0.1" if not IS_PRODUCTION else "")
+if IS_PRODUCTION and (not ALLOWED_HOSTS or "*" in ALLOWED_HOSTS):
+    raise ImproperlyConfigured("Set explicit ALLOWED_HOSTS outside development/test")
+
+ALLOW_DEMO_DATA = env_bool("ALLOW_DEMO_DATA", False) and not IS_PRODUCTION
+CORS_ALLOWED_ORIGINS = env_list("CORS_ALLOWED_ORIGINS")
+CORS_ALLOW_ALL_ORIGINS = False
+CORS_ALLOW_CREDENTIALS = env_bool("CORS_ALLOW_CREDENTIALS", False)
+CSRF_TRUSTED_ORIGINS = env_list("CSRF_TRUSTED_ORIGINS")
+SESSION_COOKIE_SECURE = env_bool("SESSION_COOKIE_SECURE", IS_PRODUCTION)
+CSRF_COOKIE_SECURE = env_bool("CSRF_COOKIE_SECURE", IS_PRODUCTION)
+SESSION_COOKIE_HTTPONLY = True
+SESSION_COOKIE_SAMESITE = "Lax"
+CSRF_COOKIE_SAMESITE = "Lax"
+SECURE_SSL_REDIRECT = env_bool("SECURE_SSL_REDIRECT", IS_PRODUCTION)
+SECURE_REDIRECT_EXEMPT = [r"^health/(?:live|ready)/$"]
+SECURE_HSTS_SECONDS = env_int("SECURE_HSTS_SECONDS", 31536000 if IS_PRODUCTION else 0)
+SECURE_HSTS_INCLUDE_SUBDOMAINS = env_bool("SECURE_HSTS_INCLUDE_SUBDOMAINS", False)
+SECURE_HSTS_PRELOAD = env_bool("SECURE_HSTS_PRELOAD", False)
+SECURE_CONTENT_TYPE_NOSNIFF = True
+X_FRAME_OPTIONS = "DENY"
+# Opt in only behind a trusted proxy which strips incoming forwarded headers.
+TRUST_PROXY_HEADERS = env_bool("TRUST_PROXY_HEADERS", False)
+SECURE_PROXY_SSL_HEADER = ("HTTP_X_FORWARDED_PROTO", "https") if TRUST_PROXY_HEADERS else None
+USE_X_FORWARDED_HOST = False
 
 
 # Application definition
@@ -48,6 +80,7 @@ INSTALLED_APPS = APPS
 
 MIDDLEWARE = [
     "django.middleware.security.SecurityMiddleware",
+    "corsheaders.middleware.CorsMiddleware",
     "whitenoise.middleware.WhiteNoiseMiddleware",
     "django.contrib.sessions.middleware.SessionMiddleware",
     "django.middleware.common.CommonMiddleware",
@@ -89,6 +122,12 @@ DATABASES = {
         "PASSWORD": os.getenv("DB_PASSWORD"),
         "HOST": os.getenv("DB_HOST", "localhost"),
         "PORT": os.getenv("DB_PORT", "5432"),
+        "CONN_MAX_AGE": env_int("DB_CONN_MAX_AGE", 60),
+        "CONN_HEALTH_CHECKS": True,
+        "OPTIONS": {
+            "connect_timeout": env_int("DB_CONNECT_TIMEOUT", 5, minimum=1),
+            "sslmode": os.getenv("DB_SSLMODE", "prefer"),
+        },
     }
 }
 
@@ -124,7 +163,7 @@ SPECTACULAR_SETTINGS = {
     "VERSION": "1.0.0",
     "SERVE_INCLUDE_SCHEMA": False,
     "COMPONENT_SPLIT_REQUEST": True,
-    "SORT_OPERATIONS": False,
+
     "SCHEMA_PATH_PREFIX": "/api/",
     "SERVE_PERMISSIONS": ["rest_framework.permissions.AllowAny"],
     "SWAGGER_UI_SETTINGS": {
@@ -151,7 +190,10 @@ SPECTACULAR_SETTINGS = {
         },
     ],
     "SORT_OPERATIONS": True,
-    "COMPONENT_SPLIT_REQUEST": True,
+    "ENUM_NAME_OVERRIDES": {
+        "OrderStatusEnum": "apps.order.models.Order.STATUS_CHOICES",
+        "OrderTransitionStatusEnum": ["SHIPPED", "DELIVERED"],
+    },
 }
 
 
@@ -190,65 +232,85 @@ USE_TZ = True
 # https://docs.djangoproject.com/en/5.2/howto/static-files/
 
 STATIC_URL = "static/"
-STATIC_ROOT = BASE_DIR / "staticfiles"
+STATIC_ROOT = Path(os.getenv("STATIC_ROOT", str(BASE_DIR / "staticfiles")))
+STORAGES = {
+    "default": {"BACKEND": "django.core.files.storage.FileSystemStorage"},
+    "staticfiles": {"BACKEND": "whitenoise.storage.CompressedManifestStaticFilesStorage"},
+}
 
 MEDIA_URL = "/media/"
-MEDIA_ROOT = BASE_DIR / "media"
+MEDIA_ROOT = Path(os.getenv("MEDIA_ROOT", str(BASE_DIR / "media")))
+FILE_UPLOAD_PERMISSIONS = 0o640
+FILE_UPLOAD_DIRECTORY_PERMISSIONS = 0o750
 
 # Default primary key field type
 # https://docs.djangoproject.com/en/5.2/ref/settings/#default-auto-field
 
 DEFAULT_AUTO_FIELD = "django.db.models.BigAutoField"
 
-# Ensure logs directory exists
-LOGS_DIR = BASE_DIR / "logs"
-LOGS_DIR.mkdir(parents=True, exist_ok=True)
-
-# Logging configuration
 LOGGING = {
     "version": 1,
     "disable_existing_loggers": False,
     "formatters": {
-        "verbose": {
+        "safe": {
+            "()": "core.logging.RedactingFormatter",
             "format": "[{levelname}] {asctime} {name}: {message}",
             "style": "{",
-        },
-        "simple": {
-            "format": "[{levelname}] {name}: {message}",
-            "style": "{",
+            "secrets": [SECRET_KEY] + [
+                value for name, value in os.environ.items()
+                if any(word in name.upper() for word in ("PASSWORD", "SECRET", "TOKEN", "API_KEY"))
+            ],
         },
     },
     "handlers": {
         "console": {
             "class": "logging.StreamHandler",
-            "formatter": "verbose" if DEBUG else "simple",
-        },
-        "file": {
-            "class": "logging.FileHandler",
-            "filename": LOGS_DIR / "ecommerce.log",
-            "formatter": "verbose",
+            "stream": "ext://sys.stdout",
+            "formatter": "safe",
         },
     },
-    "root": {
-        "handlers": ["console"],
-        "level": "INFO",
-    },
+    "root": {"handlers": ["console"], "level": os.getenv("LOG_LEVEL", "INFO")},
     "loggers": {
-        "django": {
-            "handlers": ["console", "file"] if DEBUG else ["file"],
-            "level": "INFO",
-            "propagate": False,
-        },
-        "apps": {
-            "handlers": ["console", "file"] if DEBUG else ["console", "file"],
-            "level": "DEBUG" if DEBUG else "INFO",
-            "propagate": False,
-        },
+        "django": {"handlers": ["console"], "level": "INFO", "propagate": False},
+        "apps": {"handlers": ["console"], "level": os.getenv("LOG_LEVEL", "INFO"), "propagate": False},
+        "django.db.backends": {"handlers": ["console"], "level": "WARNING", "propagate": False},
+        "uvicorn": {"handlers": ["console"], "level": "INFO", "propagate": False},
+        "uvicorn.error": {"handlers": ["console"], "level": "INFO", "propagate": False},
     },
 }
+# File output is explicitly opt-in; default startup never creates log directories.
+if env_bool("LOG_TO_FILE", False):
+    LOGS_DIR = Path(os.getenv("LOG_DIR", str(BASE_DIR / "logs")))
+    LOGS_DIR.mkdir(parents=True, exist_ok=True)
+    LOGGING["handlers"]["file"] = {
+        "class": "logging.handlers.RotatingFileHandler",
+        "filename": str(LOGS_DIR / "ecommerce.log"),
+        "maxBytes": 10 * 1024 * 1024,
+        "backupCount": 3,
+        "formatter": "safe",
+    }
+    LOGGING["root"]["handlers"].append("file")
+    for logger in LOGGING["loggers"].values():
+        logger["handlers"].append("file")
 
 REST_FRAMEWORK = {
+    "EXCEPTION_HANDLER": "core.exceptions.exception_handler",
     "DEFAULT_SCHEMA_CLASS": "drf_spectacular.openapi.AutoSchema",
+    "DEFAULT_PAGINATION_CLASS": "core.pagination.StandardResultsSetPagination",
+    "PAGE_SIZE": 20,
+    "DEFAULT_THROTTLE_CLASSES": [
+        "rest_framework.throttling.AnonRateThrottle",
+        "rest_framework.throttling.UserRateThrottle",
+    ],
+    "DEFAULT_THROTTLE_RATES": {
+        "anon": "100/hour",
+        "user": "1000/hour",
+        "login": "10/min",
+        "register": "5/hour",
+        "login_account": "10/hour",
+    },
+    # Ignore spoofable X-Forwarded-For unless the deployment explicitly opts in.
+    "NUM_PROXIES": env_int("DRF_NUM_PROXIES", 0),
     "DEFAULT_AUTHENTICATION_CLASSES": [
         "apps.utils.authentication.FlexibleTokenAuthentication",
         "rest_framework.authentication.SessionAuthentication",
@@ -259,7 +321,7 @@ REST_FRAMEWORK = {
 }
 
 # Settings channel for reddis
-REDIS_HOST = os.getenv("REDIS_HOST", "django_redis")
+REDIS_HOST = os.getenv("REDIS_HOST", "localhost")
 REDIS_PORT = os.getenv("REDIS_PORT", "6379")
 
 CHANNEL_LAYERS = {
@@ -274,21 +336,84 @@ CHANNEL_LAYERS = {
 CACHES = {
     "default": {
         "BACKEND": "django_redis.cache.RedisCache",
-        "LOCATION": f"redis://{REDIS_HOST}:{REDIS_PORT}/1",
+        "LOCATION": os.getenv("CACHE_URL", f"redis://{REDIS_HOST}:{REDIS_PORT}/1"),
         "OPTIONS": {
             "CLIENT_CLASS": "django_redis.client.DefaultClient",
+            "SOCKET_CONNECT_TIMEOUT": 2,
+            "SOCKET_TIMEOUT": 2,
+            "IGNORE_EXCEPTIONS": False,
         },
     },
 }
 # Para que el front pueda acceder
-CHANNELS_ALLOWED_ORIGINS = os.getenv(
-    "CHANNELS_ALLOWED_ORIGINS", "http://localhost:3000"
-).split(",")
+CHANNELS_ALLOWED_ORIGINS = env_list("CHANNELS_ALLOWED_ORIGINS")
+
+ORDER_RESERVATION_MINUTES = env_int("ORDER_RESERVATION_MINUTES", 30, minimum=1)
+
+# All fiscal gates are opt-in; configuring SDK values does not enable issuance.
+AFIP_ENABLED = env_bool("AFIP_ENABLED", False)
+AFIP_PRODUCTION = env_bool("AFIP_PRODUCTION", False)
+AFIP_PRODUCTION_ENABLED = env_bool("AFIP_PRODUCTION_ENABLED", False)
+AFIPSDK_ACCESS_TOKEN = os.getenv("AFIPSDK_ACCESS_TOKEN", "")
+AFIPSDK_CUIT = os.getenv("AFIPSDK_CUIT", "").strip()
+AFIPSDK_POS = env_int("AFIPSDK_POS", 0, minimum=1) if os.getenv("AFIPSDK_POS", "").strip() else None
+AFIPSDK_TYPE = env_int("AFIPSDK_TYPE", 0, minimum=1) if os.getenv("AFIPSDK_TYPE", "").strip() else None
 
 # Celery Configuration
-CELERY_BROKER_URL = f"redis://{REDIS_HOST}:{REDIS_PORT}/0"
-CELERY_RESULT_BACKEND = f"redis://{REDIS_HOST}:{REDIS_PORT}/0"
+CELERY_BROKER_URL = os.getenv("CELERY_BROKER_URL", f"redis://{REDIS_HOST}:{REDIS_PORT}/0")
+CELERY_RESULT_BACKEND = os.getenv("CELERY_RESULT_BACKEND", f"redis://{REDIS_HOST}:{REDIS_PORT}/2")
 CELERY_ACCEPT_CONTENT = ["json"]
 CELERY_TASK_SERIALIZER = "json"
 CELERY_RESULT_SERIALIZER = "json"
 CELERY_TIMEZONE = TIME_ZONE
+CELERY_BEAT_SCHEDULE = {
+    "process-order-outbox": {
+        "task": "apps.order.tasks.process_order_outbox",
+        "schedule": 60.0,
+    },
+    "expire-pending-orders": {
+        "task": "apps.order.tasks.expire_pending_orders",
+        "schedule": 60.0,
+    },
+}
+CELERY_BROKER_CONNECTION_TIMEOUT = 3
+CELERY_BROKER_CONNECTION_RETRY_ON_STARTUP = True
+CELERY_BROKER_CONNECTION_MAX_RETRIES = 5
+CELERY_BROKER_TRANSPORT_OPTIONS = {
+    "socket_connect_timeout": 3,
+    "socket_timeout": 3,
+    "retry_on_timeout": False,
+    "max_retries": 2,
+    "visibility_timeout": 3600,
+}
+CELERY_TASK_PUBLISH_RETRY = True
+CELERY_TASK_PUBLISH_RETRY_POLICY = {
+    "max_retries": 2,
+    "interval_start": 0,
+    "interval_step": 0.2,
+    "interval_max": 0.5,
+}
+CELERY_REDIS_SOCKET_CONNECT_TIMEOUT = 3
+CELERY_REDIS_SOCKET_TIMEOUT = 3
+CELERY_RESULT_BACKEND_ALWAYS_RETRY = False
+CELERY_RESULT_BACKEND_MAX_RETRIES = 2
+CELERY_RESULT_BACKEND_TRANSPORT_OPTIONS = {
+    "retry_policy": {"max_retries": 2, "timeout": 3},
+}
+CELERY_TASK_SOFT_TIME_LIMIT = 270
+CELERY_TASK_TIME_LIMIT = 300
+CELERY_WORKER_PREFETCH_MULTIPLIER = 1
+CELERY_WORKER_HIJACK_ROOT_LOGGER = False
+
+EMAIL_BACKEND = os.getenv("EMAIL_BACKEND", "django.core.mail.backends.smtp.EmailBackend")
+EMAIL_HOST = os.getenv("EMAIL_HOST", "localhost")
+EMAIL_PORT = env_int("EMAIL_PORT", 25, minimum=1)
+EMAIL_HOST_USER = os.getenv("EMAIL_HOST_USER", "")
+EMAIL_HOST_PASSWORD = os.getenv("EMAIL_HOST_PASSWORD", "")
+EMAIL_USE_TLS = env_bool("EMAIL_USE_TLS", False)
+EMAIL_USE_SSL = env_bool("EMAIL_USE_SSL", False)
+EMAIL_TIMEOUT = 5
+DEFAULT_FROM_EMAIL = os.getenv("DEFAULT_FROM_EMAIL", "noreply@localhost")
+FRONTEND_URL = os.getenv("FRONTEND_URL", "http://localhost:3000" if not IS_PRODUCTION else "")
+PASSWORD_RESET_TIMEOUT = env_int("PASSWORD_RESET_TIMEOUT", 3600, minimum=60)
+AUTH_TOKEN_TTL_SECONDS = env_int("AUTH_TOKEN_TTL_SECONDS", 86400, minimum=60)

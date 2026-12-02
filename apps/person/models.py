@@ -16,7 +16,7 @@ class Person(BaseModel):
     dni = models.CharField("dni", max_length=40, null=False, blank=False)
 
     city = models.ForeignKey(
-        City, on_delete=models.CASCADE, related_name="persons", default=1
+        City, on_delete=models.PROTECT, related_name="persons", default=1
     )
 
     class Meta:
@@ -24,3 +24,17 @@ class Person(BaseModel):
 
     def __str__(self):
         return f"{self.name} {self.last_name}".strip() or str(self.user)
+
+
+class EmailVerification(models.Model):
+    user = models.OneToOneField(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.CASCADE,
+        related_name="email_verification",
+    )
+    email = models.EmailField(max_length=254)
+    verified_at = models.DateTimeField(null=True, blank=True)
+
+    @property
+    def is_verified(self):
+        return bool(self.verified_at and self.email and self.email == self.user.email)

@@ -5,7 +5,7 @@ from rest_framework.test import APIClient
 
 from apps.category.models import Category
 from apps.color.models import Color
-from apps.person.models import Person
+
 from apps.product.models import Product
 from apps.size.models import Size
 from apps.suppliers.models import Suppliers
@@ -30,8 +30,7 @@ def visitor_user():
     )
     visitor_group, _ = Group.objects.get_or_create(name="Visitante")
     user.groups.add(visitor_group)
-    # Crear perfil de persona
-    Person.objects.create(user=user, name="Test", last_name="Visitor", dni="12345678")
+
     return user
 
 
@@ -64,13 +63,17 @@ def sample_category():
 @pytest.fixture
 def sample_supplier():
     """Proveedor de ejemplo para tests"""
-    return Suppliers.objects.create(name="Proveedor Test")
+    return Suppliers.objects.create(
+        company_name="Proveedor Test", contact_person="Contacto",
+        contact_email="proveedor@example.com", adress="Calle 123",
+    )
 
 
 @pytest.fixture
 def sample_product(sample_color, sample_size):
     """Producto de ejemplo para tests"""
     return Product.objects.create(
+        price="10.00",
         name="Producto Test",
         stock=10,
         color=sample_color,
@@ -146,6 +149,7 @@ class TestProductAPI:
         product_data = {
             "name": "Nuevo Producto",
             "stock": 5,
+            "price": "10.00",
             "color": sample_color.id,
             "size": sample_size.id,
         }
@@ -181,7 +185,7 @@ class TestProductAPI:
 
         update_data = {
             "name": "Producto Actualizado",
-            "stock": 15,
+            "price": "15.00",
             "color": sample_product.color.id,
             "size": sample_product.size.id,
         }
@@ -204,22 +208,30 @@ class TestProductAPI:
 
         response = api_client.patch(url, update_data, format="json")
 
-        assert response.status_code == 200
-        assert response.data["stock"] == 20
-
-        # Verificar en base de datos
+        # Existing stock is adjusted only through update_stock, never generic PATCH.
+        assert response.status_code == 400
+        assert "stock" in response.data
         sample_product.refresh_from_db()
-        assert sample_product.stock == 20
+        assert sample_product.stock == 10
 
     def test_delete_product_admin(self, api_client, admin_user, sample_product):
-        """Test: Admin puede eliminar productos"""
+        """Un movimiento inicial también es evidencia protegida contra borrado."""
         api_client.force_authenticate(user=admin_user)
         url = reverse("product-detail", kwargs={"pk": sample_product.id})
 
         response = api_client.delete(url)
 
+        assert response.status_code == 409
+        assert Product.objects.filter(id=sample_product.id).exists()
+
+    def test_delete_product_without_movements_admin(self, api_client, admin_user, sample_color, sample_size):
+        product = Product.objects.create(
+            name="Sin movimientos", stock=0, price="10.00", color=sample_color, size=sample_size,
+        )
+        api_client.force_authenticate(user=admin_user)
+        response = api_client.delete(reverse("product-detail", kwargs={"pk": product.pk}))
         assert response.status_code == 204
-        assert not Product.objects.filter(id=sample_product.id).exists()
+        assert not Product.objects.filter(pk=product.pk).exists()
 
     def test_delete_product_visitor_forbidden(
         self, api_client, visitor_user, sample_product
@@ -238,12 +250,15 @@ class TestProductAPI:
         """Test: Endpoint de productos con stock bajo"""
         # Crear productos con stock bajo
         Product.objects.create(
+            price="10.00",
             name="Stock Bajo 1", stock=5, color=sample_color, size=sample_size
         )
         Product.objects.create(
+            price="10.00",
             name="Stock Bajo 2", stock=2, color=sample_color, size=sample_size
         )
         Product.objects.create(
+            price="10.00",
             name="Stock Alto", stock=50, color=sample_color, size=sample_size
         )
 
@@ -261,12 +276,15 @@ class TestProductAPI:
         """Test: Endpoint de productos sin stock"""
         # Crear productos sin stock
         Product.objects.create(
+            price="10.00",
             name="Sin Stock 1", stock=0, color=sample_color, size=sample_size
         )
         Product.objects.create(
+            price="10.00",
             name="Sin Stock 2", stock=0, color=sample_color, size=sample_size
         )
         Product.objects.create(
+            price="10.00",
             name="Con Stock", stock=10, color=sample_color, size=sample_size
         )
 
@@ -335,6 +353,7 @@ class TestProductAPI:
     def test_update_stock_insufficient(self, api_client, admin_user):
         """Test: Error al reducir más stock del disponible"""
         product = Product.objects.create(
+            price="10.00",
             name="Producto Stock Bajo",
             stock=2,
             color=Color.objects.create(title="Azul"),
@@ -395,9 +414,11 @@ class TestProductAPI:
     def test_product_search(self, api_client, admin_user, sample_color, sample_size):
         """Test: Búsqueda de productos"""
         Product.objects.create(
+            price="10.00",
             name="Camiseta Roja", stock=10, color=sample_color, size=sample_size
         )
         Product.objects.create(
+            price="10.00",
             name="Pantalón Azul", stock=15, color=sample_color, size=sample_size
         )
 
@@ -436,9 +457,11 @@ class TestProductAPI:
     def test_product_ordering(self, api_client, admin_user, sample_color, sample_size):
         """Test: Ordenación de productos"""
         Product.objects.create(
+            price="10.00",
             name="Z Producto", stock=5, color=sample_color, size=sample_size
         )
         Product.objects.create(
+            price="10.00",
             name="A Producto", stock=15, color=sample_color, size=sample_size
         )
 
@@ -466,6 +489,7 @@ class TestProductModel:
     def test_product_creation(self, sample_color, sample_size):
         """Test: Creación básica de producto"""
         product = Product.objects.create(
+            price="10.00",
             name="Producto Test", stock=10, color=sample_color, size=sample_size
         )
 
@@ -484,6 +508,7 @@ class TestProductModel:
         """Test: Propiedades del producto"""
         # Producto con stock bajo
         low_stock_product = Product.objects.create(
+            price="10.00",
             name="Stock Bajo", stock=5, color=sample_color, size=sample_size
         )
 
@@ -492,6 +517,7 @@ class TestProductModel:
 
         # Producto sin stock
         no_stock_product = Product.objects.create(
+            price="10.00",
             name="Sin Stock", stock=0, color=sample_color, size=sample_size
         )
 
@@ -533,6 +559,7 @@ class TestProductModel:
         """Test: Métodos de clase del producto"""
         # Crear productos de prueba
         Product.objects.create(
+            price="10.00",
             name="Disponible",
             stock=10,
             color=sample_color,
@@ -540,6 +567,7 @@ class TestProductModel:
             is_active=True,
         )
         Product.objects.create(
+            price="10.00",
             name="Stock Bajo",
             stock=5,
             color=sample_color,
@@ -547,6 +575,7 @@ class TestProductModel:
             is_active=True,
         )
         Product.objects.create(
+            price="10.00",
             name="Sin Stock",
             stock=0,
             color=sample_color,
@@ -554,6 +583,7 @@ class TestProductModel:
             is_active=True,
         )
         Product.objects.create(
+            price="10.00",
             name="Inactivo",
             stock=10,
             color=sample_color,
@@ -562,9 +592,9 @@ class TestProductModel:
         )
 
         # Testear métodos de clase
-        available = Product.get_available_products()
-        low_stock = Product.get_low_stock_products()
-        out_of_stock = Product.get_out_of_stock_products()
+        available = Product.objects.get_available_products()
+        low_stock = Product.objects.get_low_stock_products()
+        out_of_stock = Product.objects.get_out_of_stock_products()
 
         assert available.count() >= 1
         assert low_stock.count() >= 1

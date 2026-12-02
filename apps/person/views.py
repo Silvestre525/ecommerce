@@ -1,16 +1,13 @@
-from django.contrib.auth import authenticate
-from django.shortcuts import render
-from drf_spectacular.utils import OpenApiResponse, extend_schema
-from rest_framework import status
+from drf_spectacular.utils import OpenApiResponse, extend_schema, inline_serializer
+from rest_framework import serializers, status
 from rest_framework.authtoken.models import Token
 from rest_framework.permissions import AllowAny, IsAuthenticated
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
-from .serializers import (
-    UserLoginSerializer,
-    UserRegistrationSerializer,
-)
+from apps.utils.throttling import LoginAccountThrottle, LoginIPThrottle, RegisterIPThrottle
+
+from .serializers import PersonSerializer, UserLoginSerializer, UserRegistrationSerializer
 from .services import AuthService, PersonService
 
 
@@ -23,6 +20,8 @@ class LoginView(APIView):
     """
 
     permission_classes = [AllowAny]
+    authentication_classes = []
+    throttle_classes = [LoginIPThrottle, LoginAccountThrottle]
 
     @extend_schema(
         tags=["Autenticación"],
@@ -54,8 +53,6 @@ class LoginView(APIView):
                 )
             except ValueError as e:
                 return Response({"error": str(e)}, status=status.HTTP_401_UNAUTHORIZED)
-            except PermissionError as e:
-                return Response({"error": str(e)}, status=status.HTTP_401_UNAUTHORIZED)
 
         return Response(serializer.errors, status=status.HTTP_400_BAD_REQUEST)
 
@@ -69,6 +66,8 @@ class RegisterView(APIView):
     """
 
     permission_classes = [AllowAny]
+    authentication_classes = []
+    throttle_classes = [RegisterIPThrottle]
 
     @extend_schema(
         tags=["Autenticación"],
@@ -91,6 +90,19 @@ class RegisterView(APIView):
         return Response(serializer.errors, status=status.HTTP_400_BAD_REQUEST)
 
 
+class LogoutView(APIView):
+    permission_classes = [IsAuthenticated]
+
+    @extend_schema(
+        tags=["Autenticación"],
+        request=None,
+        responses={204: OpenApiResponse(description="Token revocado")},
+    )
+    def post(self, request):
+        Token.objects.filter(user=request.user).delete()
+        return Response(status=status.HTTP_204_NO_CONTENT)
+
+
 class ProfileView(APIView):
     """
     Vista para consultar el perfil del usuario autenticado.
@@ -105,7 +117,16 @@ class ProfileView(APIView):
         summary="Ver perfil de usuario",
         description="Obtiene la información completa del perfil del usuario autenticado. **Privado:** Usuario autenticado (cualquier rol).",
         responses={
-            200: OpenApiResponse(description="Información del perfil"),
+            200: inline_serializer(
+                name="UserProfile",
+                fields={
+                    "username": serializers.CharField(),
+                    "email": serializers.EmailField(allow_blank=True),
+                    "email_verified": serializers.BooleanField(),
+                    "persona": PersonSerializer(allow_null=True),
+                    "groups": serializers.ListField(child=serializers.CharField()),
+                },
+            ),
             401: OpenApiResponse(description="Token inválido o faltante"),
         },
     )

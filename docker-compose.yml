@@ -1,61 +1,148 @@
+x-app: &app
+  build: .
+  image: ecommerce:local
+  env_file:
+    - .env
+  environment:
+    APP_ENV: ${APP_ENV:-production}
+    DEBUG: ${DEBUG:-false}
+    SECRET_KEY: ${SECRET_KEY:?Set SECRET_KEY in .env or the environment}
+    DJANGO_LOAD_DOTENV: "false"
+    DB_NAME: ${DB_NAME:?Set DB_NAME}
+    DB_USER: ${DB_USER:?Set DB_USER}
+    DB_PASSWORD: ${DB_PASSWORD:?Set DB_PASSWORD}
+    DB_HOST: db
+    DB_PORT: "5432"
+    REDIS_HOST: django_redis
+    REDIS_PORT: "6379"
+  user: "10001:10001"
+  init: true
+  read_only: true
+  tmpfs:
+    - /tmp:rw,noexec,nosuid,size=64m,mode=1777
+  cap_drop:
+    - ALL
+  security_opt:
+    - no-new-privileges:true
+  networks:
+    - backend
+
 services:
   db:
-    image: postgres:15
+    image: postgres:15-alpine
     environment:
-      - POSTGRES_DB=${DB_NAME}
-      - POSTGRES_USER=${DB_USER}
-      - POSTGRES_PASSWORD=${DB_PASSWORD}
+      POSTGRES_DB: ${DB_NAME:?Set DB_NAME}
+      POSTGRES_USER: ${DB_USER:?Set DB_USER}
+      POSTGRES_PASSWORD: ${DB_PASSWORD:?Set DB_PASSWORD}
     volumes:
       - postgres_data:/var/lib/postgresql/data
-    ports:
-      - "5433:5432"
-
-  web:
-    build: .
-    command: uvicorn core.asgi:application --reload --host 0.0.0.0 --port 8000
-    volumes:
-      - .:/app
-    ports:
-      - "8000:8000"
-    environment:
-      - DB_NAME=${DB_NAME}
-      - DB_USER=${DB_USER}
-      - DB_PASSWORD=${DB_PASSWORD}
-      - DB_HOST=db
-      - DB_PORT=5432
-      - SECRET_KEY=${SECRET_KEY}
-      - REDIS_HOST=${REDIS_HOST}
-      - REDIS_PORT=${REDIS_PORT}
-      - CHANNELS_ALLOWED_ORIGINS=${CHANNELS_ALLOWED_ORIGINS}
-    depends_on:
-      - django_redis
-      - db
+    healthcheck:
+      test: ["CMD-SHELL", 'pg_isready -U "$${POSTGRES_USER}" -d "$${POSTGRES_DB}"']
+      interval: 5s
+      timeout: 3s
+      retries: 12
+      start_period: 10s
+    restart: unless-stopped
+    networks:
+      - backend
 
   django_redis:
-    image: redis:latest
-    ports:
-      - "6379:6379"
+    image: redis:7.4.7-alpine
+    command: ["redis-server", "--appendonly", "yes", "--maxmemory-policy", "noeviction"]
     volumes:
       - redis_data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 12
+    restart: unless-stopped
+    networks:
+      - backend
+
+  migrate:
+    <<: *app
+    command: ["/wait-for-postgres.sh", "python", "manage.py", "migrate", "--noinput"]
+    depends_on:
+      db:
+        condition: service_healthy
+    restart: "no"
+
+  collectstatic:
+    <<: *app
+    command: ["python", "manage.py", "collectstatic", "--noinput"]
+    volumes:
+      - static_data:/app/staticfiles
+    restart: "no"
+
+  web:
+    <<: *app
+    ports:
+      - "127.0.0.1:8000:8000"
+    volumes:
+      - static_data:/app/staticfiles:ro
+      - media_data:/app/media
+    depends_on:
+      db:
+        condition: service_healthy
+      django_redis:
+        condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
+      collectstatic:
+        condition: service_completed_successfully
+    # Silent HTTP readiness, including DB/cache; Host is taken from ALLOWED_HOSTS.
+    healthcheck:
+      test: ["CMD", "python", "core/healthcheck.py"]
+      interval: 30s
+      timeout: 12s
+      retries: 3
+      start_period: 20s
+    restart: unless-stopped
+    networks:
+      - backend
+      - edge
 
   celery_worker:
-    build: .
-    command: celery -A core worker -l INFO
+    <<: *app
+    command: ["celery", "-A", "core", "worker", "--loglevel=INFO", "--concurrency=2"]
     volumes:
-      - .:/app
-    environment:
-      - DB_NAME=${DB_NAME}
-      - DB_USER=${DB_USER}
-      - DB_PASSWORD=${DB_PASSWORD}
-      - DB_HOST=db
-      - DB_PORT=5432
-      - SECRET_KEY=${SECRET_KEY}
-      - REDIS_HOST=${REDIS_HOST}
-      - REDIS_PORT=${REDIS_PORT}
+      - media_data:/app/media
     depends_on:
-      - django_redis
-      - db
+      db:
+        condition: service_healthy
+      django_redis:
+        condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
+    stop_grace_period: 60s
+    restart: unless-stopped
+    networks:
+      - backend
+      - edge
+
+  celery_beat:
+    <<: *app
+    command: ["celery", "-A", "core", "beat", "--loglevel=INFO", "--schedule=/tmp/celerybeat-schedule", "--pidfile=/tmp/celerybeat.pid"]
+    # One scheduler per broker; never use worker --beat alongside this service.
+    deploy:
+      replicas: 1
+    depends_on:
+      db:
+        condition: service_healthy
+      django_redis:
+        condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
+    restart: unless-stopped
+
+networks:
+  backend:
+    internal: true
+  edge:
 
 volumes:
   postgres_data:
   redis_data:
+  static_data:
+  media_data:
