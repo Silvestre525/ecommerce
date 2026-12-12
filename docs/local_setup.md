@@ -202,6 +202,25 @@ Para cargar el catálogo y las cuentas demo **sólo en desarrollo**:
 docker compose exec -e ALLOW_DEMO_DATA=true web python manage.py load_sample_data
 ```
 
+También se puede usar el script multiplataforma del repositorio, si se tiene
+Python 3 en el host. En Linux:
+
+```sh
+python3 scripts/populate_db.py
+```
+
+En Windows (PowerShell):
+
+```powershell
+python scripts/populate_db.py
+```
+
+Usa Docker por defecto; `--local` está reservado para un entorno Python con
+servicios y migraciones preparados fuera de Docker. No cambia `APP_ENV` ni
+modifica `.env`, y sigue bloqueado en producción. Carga ubicación, proveedores,
+categorías, talles, colores, dos usuarios y tres productos; no crea pedidos,
+pagos ni facturas. Detalles en [seeds/README.md](../seeds/README.md).
+
 Usuarios: `demo_admin` y `demo_visitante`. Ambos usan la contraseña pública de
 pruebas `Demo-Only-Local-2026!`. El comando no borra datos ni restablece
 contraseñas/stock existentes por defecto. No usar `--clear` ni `--reset` para un

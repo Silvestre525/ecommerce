@@ -52,6 +52,8 @@ Compose ejecuta migraciones y collectstatic mediante jobs separados. Publica la 
 docker compose exec -e ALLOW_DEMO_DATA=true web python manage.py load_sample_data
 ```
 
+Alternativa con Python 3 en el host: `python3 scripts/populate_db.py` en Linux o `python scripts/populate_db.py` en Windows. El script usa Docker por defecto; ver [datos ficticios y ejecución sin Docker](seeds/README.md#script-multiplataforma-para-poblar-la-base).
+
 Las cuentas `demo_admin` y `demo_visitante` usan la contraseña **pública de desarrollo** `Demo-Only-Local-2026!`. Nunca habilitarlas en producción. La carga no borra datos ni resetea stock/contraseñas existentes por defecto. `--clear` se rechaza.
 
 ## Pruebas aisladas

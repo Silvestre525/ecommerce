@@ -37,6 +37,70 @@ y entornos desconocidos se rechazan incluso con DEBUG y el opt-in habilitados.
 - Los comandos no crean ni imprimen tokens. Obtenerlos por `POST /api/login/`
   o su alias `POST /api/login-token/`.
 
+## Script multiplataforma para poblar la base
+
+Desde la raíz del repositorio, con el stack de desarrollo ya iniciado y las
+migraciones aplicadas, ejecutar en **Linux**:
+
+```sh
+python3 scripts/populate_db.py
+```
+
+En **Windows (PowerShell)**:
+
+```powershell
+python scripts/populate_db.py
+```
+
+El script sólo necesita Python 3 estándar en el host; las dependencias Django
+se usan dentro del servicio `web`. Ejecuta el comando `load_sample_data` existente
+por Docker Compose, habilitando `ALLOW_DEMO_DATA=true` sólo para ese proceso.
+No cambia `APP_ENV`, `.env`, ni arranca servicios o migra automáticamente.
+Por ello, un contenedor configurado como producción sigue rechazando la carga.
+
+Si no se tiene Python instalado en el host, el comando equivalente es idéntico
+en Linux y PowerShell:
+
+```sh
+docker compose exec -T -e ALLOW_DEMO_DATA=true web python manage.py load_sample_data
+```
+
+Para una instalación **sin Docker**, activar el entorno virtual con
+`requirements.txt` instalado y preparar PostgreSQL/migraciones. Configurar
+explícitamente `APP_ENV=development` en el entorno o `.env`; después ejecutar:
+
+```sh
+python scripts/populate_db.py --local
+```
+
+En Linux usar `python3` si ése es el ejecutable del entorno. `--local` usa el
+mismo intérprete que inició el script y la conexión `DB_*` de Django; revisar
+el destino antes de cargar. No usar settings de test para poblar la base local.
+
+### Datos cargados
+
+| Tipo | Contenido |
+| --- | --- |
+| Ubicación | Argentina, Buenos Aires y CABA |
+| Usuarios/perfiles | `demo_admin` y `demo_visitante`, con sus grupos |
+| Proveedores | Un proveedor ficticio |
+| Catálogo | Dos categorías, dos colores, dos talles y tres productos |
+| Precios y stock | Precios positivos; stock normal (20), bajo (3) y agotado (0) |
+
+Los datos proceden de los JSON de esta carpeta: se pueden revisar antes de
+cargar. No se generan pedidos, pagos, facturas ni imágenes, ni se envían correos.
+La carga es transaccional e idempotente: repetirla no duplica los registros y
+no sobrescribe contraseñas/stock de demos ya existentes. Una colisión detectada
+con registros ajenos revierte toda la operación. El script no ofrece opciones
+de borrado, reset ni elevación de permisos; `demo_admin` no accede por defecto
+al admin de Django. Para ese panel, crear una cuenta propia con `createsuperuser`.
+
+La contraseña pública de ambas cuentas es `Demo-Only-Local-2026!`.
+Después de cargar, comprobar el catálogo en
+<http://localhost:8000/api/product/public_catalog/> o usar Swagger en
+<http://localhost:8000/api/docs/>. El script devuelve el código de salida del
+comando: ante un error, no informa éxito ni intenta otra base como fallback.
+
 ## Validación aislada
 
 ```sh
