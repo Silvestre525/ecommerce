@@ -1,5 +1,59 @@
 # Auditoría de dependencias Python
 
+## Seguimiento: Django 5.2.20 (12 de diciembre de 2026)
+
+La [corrida CI 49023912211](https://github.com/Silvestre525/ecommerce/actions/runs/49023912211)
+falló en `Audit explicit dependency pins`, antes de pytest. Según el reporte
+recibido, había nueve avisos sobre Django 5.2.17; esa ejecución no demuestra
+un fallo de los seeds, ya que no alcanzó a ejecutar sus pruebas.
+
+Se actualizó únicamente el pin de Django **5.2.17 → 5.2.20**, manteniendo
+la rama 5.2 LTS y Python 3.11. La versión se verificó en PyPI como publicada,
+no retirada y compatible con Python >=3.10. Ver las
+[notas oficiales de Django 5.2.20](https://docs.djangoproject.com/en/5.2/releases/5.2.20/).
+No se cambiaron seeds, modelos, migraciones ni excepciones de auditoría.
+
+Validación sobre una imagen nueva `ecommerce:django-security-validation`, sin
+sustituir la imagen del stack local ni reiniciar sus servicios:
+
+| Verificación | Resultado |
+| --- | --- |
+| Build con `requirements.txt` actualizado | Correcto |
+| `pip-audit==2.9.0` sobre pins explícitos | Sin vulnerabilidades conocidas; exit 0 |
+| Mismo scanner sobre `pip freeze --all` de la imagen | Sin vulnerabilidades conocidas; exit 0 |
+| `pip check` y Ruff de módulos mantenidos | Correctos |
+| Django check y check de seguridad de producción | Correctos |
+| Deriva de migraciones, migraciones y OpenAPI estricto | Correctos |
+| Redis real desde la aplicación de prueba | `PONG` |
+| Suite SQLite aislada | **737 passed, 9 skipped, 47 subtests passed** |
+| Suite PostgreSQL con cobertura, equivalente al CI | **746 passed, 300 warnings**, exit 0 |
+
+Las dos auditorías usaron un entorno temporal separado para el scanner,
+`--no-deps --disable-pip`, sin ignorar advisories. El scanner emitió advertencias
+sobre la ausencia de hashes y `RequestsDependencyWarning`; ambas auditorías
+terminaron con `No known vulnerabilities found`. Los warnings de pytest no se
+silenciaron y no se clasificaron en esta actualización.
+
+Los checks con PostgreSQL 15 y Redis 7.4.7 se ejecutaron en contenedores nuevos,
+con red interna propia, sin puertos publicados ni volúmenes persistentes, con
+credenciales exclusivamente desechables y sin cargar `.env`. Los recursos
+creados para esa validación se eliminaron al terminar. La suite SQLite no tuvo
+acceso a red ni a volúmenes del stack. No se usó una BD existente.
+
+Esto reproduce localmente los checks del workflow; **no es una nueva ejecución
+de GitHub Actions**. Tras publicar el cambio, comprobar que el CI completo pase.
+Para aplicar el parche al stack Docker local, reconstruir y recrear siguiendo
+[la guía de arranque](local_setup.md); un simple `restart` conserva la imagen
+anterior.
+
+La misma corrida de GitHub mostró un warning independiente por Node.js 20 en
+`actions/checkout@v4`, `actions/setup-python@v5` y `actions/upload-artifact@v4`.
+El parche de Django no elimina ese aviso: renovar esas acciones es un cambio
+separado. No se desactivó ni relajó el workflow para hacer pasar esta corrección.
+
+Los resultados siguientes corresponden a la **auditoría histórica inicial**,
+no al inventario actual ni a una garantía permanente de seguridad.
+
 ## Alcance y resultado
 
 Se actualizaron únicamente los ocho pins afectados por la auditoría inicial y dos herramientas de empaquetado vulnerables heredadas de la imagen base. Se conservó **Django 5.2 LTS**, sin migrar a Django 6. Desde infra no se modificaron dominios, migraciones ni features; el agente principal ajustó la construcción de requests de un test para DRF 3.18, sin cambiar sus aserciones ni casos. No se usaron `--ignore-vuln`, allowlists ni exclusiones de paquetes.
