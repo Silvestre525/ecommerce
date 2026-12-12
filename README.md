@@ -4,9 +4,10 @@ Backend de indumentaria con Django REST Framework, PostgreSQL, Redis y Celery. S
 
 ## Documentación
 
+- [Guía de arranque local con Docker en Linux y Windows](docs/local_setup.md).
 - [Cambios, decisiones técnicas y pendientes](docs/backend_hardening.md).
 - [Contrato de API y flujo del frontend](docs/api_guide.md).
-- [Despliegue, configuración, healthchecks y CI](docs/deployment.md).
+- [Despliegue en servidores Linux, seguridad, healthchecks y CI](docs/deployment.md).
 - [Facturación: límites e integración pendiente](docs/billing.md).
 - [Auditoría de dependencias y versiones corregidas](docs/security_audit.md).
 - [Seeds y credenciales exclusivamente de desarrollo](seeds/README.md).
@@ -30,11 +31,17 @@ OpenAPI: `/api/schema/`; Swagger: `/api/docs/`; ReDoc: `/api/redoc/`.
 
 ## Inicio local con Docker
 
+Linux es el entorno objetivo de ejecución. Para desarrollo se puede usar Docker Engine en Linux o Docker Desktop con contenedores Linux en Windows/WSL 2, con la misma imagen y Compose. Seguir la [guía de arranque local para ambos sistemas](docs/local_setup.md); para producción, la [guía de servidores Linux](docs/deployment.md).
+
+El stack se verificó en contenedores Linux sobre Windows/WSL 2; aún no se validó este arranque en un host Linux nativo.
+
 Antes de actualizar una base existente, leer el procedimiento de migración en [backend_hardening.md](docs/backend_hardening.md). No ejecutar los comandos siguientes sin verificar a qué proyecto y volúmenes apuntan.
 
 ```sh
-cp .env.example .env
-# Configurar entorno, clave, credenciales y hosts siguiendo docs/deployment.md.
+# Bash/sh (Linux): no sobrescribir un entorno existente.
+test -f .env || cp .env.example .env
+# En PowerShell, usar el paso equivalente de docs/local_setup.md.
+# Configurar entorno, clave, credenciales y hosts antes de continuar.
 docker compose config --quiet
 docker compose up --build -d
 ```

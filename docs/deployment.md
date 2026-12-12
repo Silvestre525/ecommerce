@@ -1,4 +1,117 @@
-# Despliegue y validación aislada
+# Despliegue en servidores Linux y validación
+
+Para desarrollo, ver la [guía de arranque local en Linux y Windows](local_setup.md): incluye configuración HTTP local, diagnóstico y la validación del stack completo con PostgreSQL, Redis, worker y Beat realizada el 12 de diciembre de 2026. Las validaciones aisladas históricas de este documento se conservan como referencia y no sustituyen esa prueba de integración.
+
+## Servidor Linux: preparación y primer arranque
+
+Linux es el destino normal de producción. Se utiliza el mismo `Dockerfile` y
+Compose que en desarrollo, pero **no el mismo `.env` ni las políticas HTTP
+locales**. La validación reciente se hizo con contenedores Linux en Docker
+Desktop/WSL 2 sobre Windows: todavía no acredita un despliegue en un servidor
+Linux nativo ni un entorno de producción completo.
+
+### 1. Preparar el host
+
+- Instalar Docker Engine y el plugin Compose v2 desde la
+  [documentación oficial de la distribución](https://docs.docker.com/engine/install/).
+  Docker Desktop no es necesario. Mantener host, Docker e imágenes actualizados.
+- Preparar un usuario de despliegue autorizado para Docker. El grupo `docker`
+  concede privilegios equivalentes a root; no abrir el socket a todo el mundo.
+- Obtener el repositorio y situarse en su raíz. Los comandos siguientes son
+  Bash/sh y se ejecutan siempre desde el mismo directorio/proyecto Compose.
+- Disponer de dominio, DNS, certificados TLS y proxy inverso antes de exponer
+  tráfico. Revisar firewall: publicar sólo los puertos necesarios del proxy,
+  sin exponer PostgreSQL, Redis ni el puerto interno de Django a Internet.
+- Planificar almacenamiento persistente y backups de BD y media. Una
+  instalación nueva no debe reutilizar volúmenes ajenos por accidente.
+
+```sh
+docker version
+docker compose version
+docker info --format '{{.OSType}}'
+git ls-files --eol entrypoint.sh wait-for-postgres.sh
+```
+
+Se espera SO `linux`, scripts con `w/lf` y atributo `eol=lf`. `.gitattributes`
+preserva LF también en checkouts Windows; no se necesita conversión al desplegar.
+El `Dockerfile` configura los permisos de ejecución dentro de la imagen.
+
+### 2. Crear y configurar el entorno de producción
+
+No sobrescribir un `.env` existente:
+
+```sh
+test -f .env || cp .env.example .env
+chmod 600 .env
+```
+
+**Editar el archivo antes de construir/arrancar.** El ejemplo es local, no una
+configuración lista para producción. Como mínimo:
+
+- `APP_ENV=production`, `DEBUG=false`, `ALLOW_DEMO_DATA=false`.
+- `SECRET_KEY` aleatoria y propia de al menos 50 caracteres; `DB_NAME`,
+  `DB_USER` y `DB_PASSWORD` explícitos y credenciales no compartidas con demos.
+- `ALLOWED_HOSTS` con el dominio real de la API, sin esquema ni comodín `*`.
+- `CORS_ALLOWED_ORIGINS`, `CSRF_TRUSTED_ORIGINS` y `FRONTEND_URL` con los
+  orígenes HTTPS reales que correspondan; no conservar los localhost de pruebas.
+- `SECURE_SSL_REDIRECT=true`, `SESSION_COOKIE_SECURE=true`,
+  `CSRF_COOKIE_SECURE=true`, `SECURE_HSTS_SECONDS=31536000`. No arrastrar los
+  overrides inseguros de la guía local. HSTS requiere HTTPS correctamente
+  operativo; subdominios y preload siguen siendo opt-in.
+- `TRUST_PROXY_HEADERS=true` **sólo** después de configurar un proxy controlado
+  que sobrescriba `X-Forwarded-Proto`; ver la sección de proxy más abajo.
+- SMTP real y remitente válidos si se necesitan correos, y servidor de archivos
+  o almacenamiento de objetos para media: Django no lo sirve con `DEBUG=false`.
+- AFIP y demás integraciones incompletas permanecen deshabilitadas; configurar
+  credenciales no las convierte en funcionalidades listas para producción.
+
+Compose inyecta el archivo y sustituye hosts/puertos de PostgreSQL y Redis por
+los servicios internos. No apuntar URLs personalizadas de caché o Celery a
+`localhost` dentro de los contenedores. No versionar secretos ni imprimir el
+modelo Compose resuelto en logs compartidos.
+
+### 3. Configurar el acceso HTTPS
+
+El Compose publica Django únicamente en `127.0.0.1:8000`. Un proxy en el mismo
+host Linux puede usar `http://127.0.0.1:8000` como upstream, terminar TLS,
+conservar un `Host` permitido y sobrescribir `X-Forwarded-Proto` con el esquema
+real. Si el proxy vive en otro contenedor, su `127.0.0.1` no apunta al host:
+preparar explícitamente la red compartida y el upstream correspondiente.
+No cambiar el bind a `0.0.0.0` para eludir ese diseño.
+
+El proxy también debe servir media de forma segura, imponer límites de carga
+y aplicar la política de acceso a healthchecks. Este repositorio no instala
+ni configura automáticamente DNS, certificados o proxy.
+
+### 4. Arrancar y verificar antes de habilitar tráfico
+
+Sólo para una instalación nueva o seleccionada conscientemente, con el entorno
+de producción ya revisado y el tráfico aún bloqueado:
+
+```sh
+docker compose config --quiet
+docker compose build
+docker compose up -d --wait --wait-timeout 120
+docker compose ps -a
+docker compose exec -T web python manage.py check
+docker compose exec -T web python manage.py migrate --check
+docker compose exec -T web python -m pip check
+docker compose exec -T web python core/healthcheck.py
+docker compose exec -T celery_worker celery -A core inspect ping --timeout 10
+docker compose logs --no-color --tail 50 celery_worker celery_beat
+```
+
+Exigir `migrate` y `collectstatic` con `Exited (0)`; BD, Redis y web saludables;
+worker con `pong`, sin reinicios, y tareas de Beat completadas por el worker.
+La sonda `core/healthcheck.py` usa el `ALLOWED_HOSTS` configurado: no hace falta
+permitir `localhost` en producción. Probar además desde el exterior el dominio
+HTTPS real, la aplicación y las integraciones habilitadas. `--wait` y readiness
+no certifican SMTP, media, TLS ni entrega de tareas por sí solos.
+
+No cargar seeds demo. Crear un superusuario propio sólo si se requiere el admin:
+`docker compose exec web python manage.py createsuperuser`.
+Para actualizar una instalación existente, usar el procedimiento de mantenimiento
+más abajo y hacer backup antes de migrar; no tratarla como un primer arranque.
 
 ## Configuración de seguridad
 
@@ -61,7 +174,8 @@ Los fallos de readiness y dependencia DRF registran únicamente un mensaje fijo 
 Los siguientes comandos son para un entorno **nuevo o deliberadamente seleccionado**, no para descubrir/configurar servicios existentes. Verificar proyecto Compose, nombres de volúmenes, destino de BD y backups antes de ejecutarlos. No ejecutar `down -v` sobre datos que se quieran conservar.
 
 ```sh
-cp .env.example .env
+test -f .env || cp .env.example .env
+chmod 600 .env
 # Editar .env: los valores de ejemplo son exclusivamente locales.
 docker compose config --quiet
 docker compose up --build -d

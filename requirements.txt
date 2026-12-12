@@ -34,6 +34,8 @@ django-cors-headers==4.9.0
 django-filter==24.2
 whitenoise==6.11.0
 celery==5.4.0
+# Keep the Redis transport compatible with Celery 5.4 and redis-py 5.x.
+kombu[redis]==5.5.4
 redis==5.0.1
 afip.py==1.2.0
 # Also patch the packaging tools inherited from the Python base image.
