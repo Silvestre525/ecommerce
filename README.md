@@ -44,7 +44,8 @@ test -f .env || cp .env.example .env
 # En PowerShell, usar el paso equivalente de docs/local_setup.md.
 # Configurar entorno, clave, credenciales y hosts antes de continuar.
 docker compose config --quiet
-docker compose up --build -d
+docker compose up --build -d --wait --wait-timeout 120
+docker compose ps -a
 ```
 
 Compose ejecuta migraciones y collectstatic mediante jobs separados. Publica la API en `http://localhost:8000`; no publica PostgreSQL ni Redis. Para desarrollo, configurar `APP_ENV=development`, `DEBUG=true` si se necesita servir media desde Django y `ALLOW_DEMO_DATA=true` sólo al cargar demos.

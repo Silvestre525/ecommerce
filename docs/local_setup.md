@@ -143,12 +143,26 @@ Antes de operar sobre una instalación existente, confirmar el proyecto Compose,
 los volúmenes y los backups. PostgreSQL conserva su configuración inicial en el
 volumen: cambiar credenciales en `.env` no modifica usuarios de una BD existente.
 
+Con Docker iniciado y `.env` configurado según los pasos anteriores, ejecutar
+**desde la raíz de `ecommerce`**. Estos comandos son iguales en Linux y Windows
+(PowerShell):
+
 ```sh
 docker compose config --quiet
-docker compose build
-docker compose up -d --wait --wait-timeout 120
+docker compose up --build -d --wait --wait-timeout 120
 docker compose ps -a
 ```
+
+- `--build` reconstruye la imagen para incluir el código y los endpoints actuales.
+- `-d` deja el backend ejecutándose en segundo plano al cerrar la terminal.
+- `--wait --wait-timeout 120` espera hasta 120 segundos a que los servicios
+  arranquen y sus healthchecks configurados estén saludables; no limita el build.
+
+Esto levanta el stack completo: API, PostgreSQL, Redis, worker, Beat y los jobs
+previos de migraciones/estáticos. No hace falta ejecutar `runserver`, levantar
+servicios manualmente ni aplicar migraciones aparte para el arranque normal.
+Al terminar, abrir <http://localhost:8000/api/docs/> y realizar las comprobaciones
+del paso 4. No se cargan datos demo automáticamente.
 
 Si el build tarda mucho la primera vez, dejarlo terminar y revisar errores antes
 de continuar. El arranque crea:
