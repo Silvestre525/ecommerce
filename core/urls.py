@@ -35,6 +35,8 @@ urlpatterns = [
     path("admin/", admin.site.urls),
     path("api/product/", include("apps.product.urls")),
     path("api/category/", include("apps.category.urls")),
+    path("api/color/", include("apps.color.urls")),
+    path("api/size/", include("apps.size.urls")),
     path("api/suppliers/", include("apps.suppliers.urls")),
     path("api/order/", include("apps.order.urls")),
     path("api/geo/", include("apps.geo.urls")),

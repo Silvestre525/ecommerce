@@ -8,6 +8,7 @@ Esta guía describe el comportamiento implementado. El esquema completo se gener
 | --- | --- | --- | --- |
 | Catálogo/detalle públicos, categorías públicas, geografía GET | Sí | Sí | Sí |
 | Catálogo privado | No | Lectura | Gestión por API |
+| Referencias de colores y talles (`/api/color/`, `/api/size/`) | No | No | Sólo lectura |
 | Contactos de proveedores | No | No | Sí |
 | Pedidos | No | Propios | Todos |
 | Crear pedido / cancelar pendiente propio | No | Sí | Sí |
@@ -36,7 +37,7 @@ Los listados estándar responden con `count`, `next`, `previous`, `results`. Usa
 | `400` | Formato, cantidad, campos no admitidos o límites inválidos |
 | `401` / `403` | Autenticación o autorización |
 | `404` | Recurso inexistente/no visible para ese usuario |
-| `405` | Edición/borrado genéricos de pedidos no admitidos |
+| `405` | Método no admitido; por ejemplo, escritura de colores/talles o edición/borrado genéricos de pedidos |
 | `409` | Conflicto de stock, idempotencia, estado o borrado protegido |
 | `429` | Límite de solicitudes; respetar `Retry-After` |
 | `503` | Dependencia no disponible; no se ignora el control de tasas |
@@ -62,6 +63,100 @@ Los formatos detallados pueden variar entre errores de validación por campo y e
 Imágenes: JPEG, PNG, GIF o WEBP no animados; máximo 5 MiB, 4096 px por dimensión y 16 megapíxeles. Se valida contenido, no la extensión solamente. En producción servir media desde almacenamiento/servidor dedicado.
 
 Cada fila sigue representando una variante talle/color. Todavía no hay entidad producto-base ni un código SKU comercial único; usar `id` como identificador técnico, no prometer unicidad por nombre.
+
+### 3.1. Colores y talles para crear variantes
+
+- `GET /api/color/`: catálogo de colores.
+- `GET /api/size/`: catálogo de talles.
+
+Ambos requieren autenticación y pertenencia al grupo **Administrador**. Devuelven
+`401` sin autenticación y `403` para Visitante o cualquier cuenta sin ese grupo,
+incluso si tiene `is_staff` o `is_superuser`. No hay bypass por permisos del admin
+Django ni cambios en los permisos de Visitante.
+
+Son exclusivamente listados: no hay rutas de detalle ni operaciones de creación,
+edición o borrado. Con un administrador, `POST`, `PUT`, `PATCH` y `DELETE` sobre
+estos listados devuelven `405`. Django conserva el admin existente como una
+interfaz separada, sin habilitar nuevas escrituras de referencias por API.
+
+Parámetros comunes:
+
+| Parámetro | Comportamiento |
+| --- | --- |
+| `page` | Página, comenzando por 1; inexistente o inválida devuelve `404` |
+| `page_size` | 20 por defecto, máximo 100; valores mayores se limitan a 100 |
+| `search` | Búsqueda opcional por `title`, sin distinguir mayúsculas/minúsculas |
+
+Se usa la paginación estándar del proyecto: un `page_size` inválido o no positivo
+vuelve al valor por defecto. El orden es fijo por **`title`, `id`**, incluso ante
+títulos repetidos; no se admite cambiarlo con `ordering`. Los títulos se devuelven
+literalmente como cadenas: no normalizar ni convertir talles numéricos.
+
+Ejemplo ilustrativo de `/api/color/` (los IDs reales provienen de la BD):
+
+```json
+{
+  "count": 2,
+  "next": null,
+  "previous": null,
+  "results": [
+    {"id": 25, "title": "Blanco"},
+    {"id": 12, "title": "Negro"}
+  ]
+}
+```
+
+Sin registros se devuelve `200` con `count: 0`, enlaces `null` y `results: []`.
+Para crear una variante, enviar los IDs obtenidos en `color` y `size` de
+`POST /api/product/`, junto con los demás campos requeridos. No usar IDs fijos,
+ni nombres como claves, ni generar opciones ficticias si la consulta falla.
+Las tablas existentes se reutilizan: estas rutas no necesitan migraciones ni
+cargan referencias automáticamente. Para demos locales, ver
+[seeds/README.md](../seeds/README.md).
+
+### 3.2. IDs de relaciones en el detalle privado del producto
+
+`GET /api/product/{id}/` incluye ahora **`category_ids` y `supplier_ids`**, arrays
+de enteros de sólo lectura. Se conservan `categories` y `suppliers` con su
+representación previa en cadenas. Esas cadenas son etiquetas legadas, no claves
+ni nombres garantizados; no interpretarlas para deducir IDs. Los arrays están
+vacíos cuando no hay relaciones y contienen los IDs reales aunque existan
+categorías/proveedores con nombres iguales.
+
+```json
+{
+  "id": 101,
+  "categories": ["Category object (14)"],
+  "category_ids": [14],
+  "suppliers": ["Proveedor de ejemplo"],
+  "supplier_ids": [23]
+}
+```
+
+El ejemplo de etiquetas/IDs no garantiza contenido ni identificadores fijos.
+Se mantiene la visibilidad por rol: Administrador puede ver productos activos e
+inactivos; Visitante sólo los activos. Los campos nuevos no se agregan al catálogo
+ni al detalle públicos y no incluyen emails, personas de contacto ni direcciones
+de proveedores. Las rutas privadas de proveedores siguen reservadas a Admin.
+
+Para editar, usar el contrato de escritura existente, **`categories` y
+`suppliers` con arrays de IDs**, no los nombres `category_ids`/`supplier_ids` de
+la respuesta:
+
+```http
+PATCH /api/product/101/
+Authorization: Token <token>
+Content-Type: application/json
+```
+
+```json
+{"categories": [14], "suppliers": [23]}
+```
+
+Sólo Administrador puede editar. Omitir una relación la conserva; enviar `[]`
+la vacía. No se modifica stock con esta operación. Los campos nuevos también
+aparecen en otras respuestas que reutilizan el serializer detallado, como
+creación y actualización; no cambian los serializers de escritura.
 
 ## 4. Checkout idempotente
 

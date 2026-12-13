@@ -36,7 +36,9 @@ class ProductDetailSerializer(serializers.ModelSerializer):
     color = ColorSerializer(read_only=True)
     size = SizeSerializer(read_only=True)
     categories = serializers.StringRelatedField(many=True, read_only=True)
+    category_ids = serializers.PrimaryKeyRelatedField(source="categories", many=True, read_only=True)
     suppliers = serializers.StringRelatedField(many=True, read_only=True)
+    supplier_ids = serializers.PrimaryKeyRelatedField(source="suppliers", many=True, read_only=True)
     is_available = serializers.ReadOnlyField()
     is_low_stock = serializers.ReadOnlyField()
     stock_status = serializers.ReadOnlyField()
@@ -45,7 +47,7 @@ class ProductDetailSerializer(serializers.ModelSerializer):
         model = Product
         fields = [
             "id", "name", "stock", "price", "is_active", "img", "creation_date",
-            "update_date", "color", "size", "categories", "suppliers",
+            "update_date", "color", "size", "categories", "category_ids", "suppliers", "supplier_ids",
             "is_available", "is_low_stock", "stock_status",
         ]
 

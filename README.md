@@ -19,6 +19,7 @@ OpenAPI: `/api/schema/`; Swagger: `/api/docs/`; ReDoc: `/api/redoc/`.
 
 - Catálogo público paginado con precios y detalle por producto.
 - Productos por combinación talle/color; ajustes de stock auditados y seguros ante concurrencia.
+- Referencias paginadas de colores y talles sólo para Administrador; IDs explícitos de categorías/proveedores en el detalle privado.
 - Checkout transaccional, agrupación de productos repetidos y clave de idempotencia obligatoria.
 - Reservas de inventario con vencimiento, cancelación idempotente e historial de estados.
 - Snapshots de cliente, producto, precio y dirección opcional.

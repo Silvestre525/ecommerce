@@ -61,7 +61,12 @@ jobs:
           python -m pip freeze --all > /tmp/ecommerce-installed-requirements.txt
           /tmp/ecommerce-audit-tool/bin/pip-audit --no-deps --disable-pip -r /tmp/ecommerce-installed-requirements.txt --format json --output /tmp/ecommerce-installed-audit.json
       - name: Lint maintained modules
-        run: ruff check core apps/order apps/billing scripts
+        run: >-
+          ruff check core apps/order apps/billing scripts
+          apps/color/views.py apps/color/urls.py apps/color/tests.py
+          apps/size/views.py apps/size/urls.py apps/size/tests.py
+          apps/product/serializers.py apps/product/tests/test_relation_ids.py
+          apps/product/tests/test_schema_types.py
       - name: Check configuration
         run: python manage.py check
       - name: Check production security defaults (no database connection)

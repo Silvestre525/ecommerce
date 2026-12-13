@@ -20,6 +20,8 @@ def test_catalog_and_geo_schema_have_correct_types_without_warnings():
     patterns = [
         path("products/", include("apps.product.urls")),
         path("geo/", include(router.urls)),
+        path("colors/", include("apps.color.urls")),
+        path("sizes/", include("apps.size.urls")),
     ]
     with patch.object(GENERATOR_STATS, "emit", wraps=GENERATOR_STATS.emit) as emit:
         schema = SchemaGenerator(patterns=patterns).get_schema(request=None, public=True)
@@ -37,3 +39,28 @@ def test_catalog_and_geo_schema_have_correct_types_without_warnings():
         properties = schema["components"]["schemas"][component]["properties"]
         for name, expected in fields.items():
             assert properties[name]["type"] == expected, (component, name, properties[name])
+
+    detail = schema["components"]["schemas"]["ProductDetail"]
+    for field in ["category_ids", "supplier_ids"]:
+        properties = detail["properties"][field]
+        assert properties["type"] == "array"
+        assert properties["items"]["type"] == "integer"
+        assert properties["readOnly"] is True
+    public = schema["components"]["schemas"]["ProductPublic"]["properties"]
+    assert not {"category_ids", "supplier_ids"}.intersection(public)
+
+    for route in ["/colors/", "/sizes/"]:
+        assert set(schema["paths"][route]) == {"get"}
+        operation = schema["paths"][route]["get"]
+        assert {"page", "page_size", "search"}.issubset(
+            {parameter["name"] for parameter in operation["parameters"]}
+        )
+        assert {"200", "401", "403"}.issubset(operation["responses"])
+        response = operation["responses"]["200"]["content"]["application/json"]["schema"]
+        pagination = schema["components"]["schemas"][response["$ref"].split("/")[-1]]
+        assert set(pagination["properties"]) == {"count", "next", "previous", "results"}
+        item = pagination["properties"]["results"]["items"]
+        reference = schema["components"]["schemas"][item["$ref"].split("/")[-1]]
+        assert set(reference["properties"]) == {"id", "title"}
+        assert reference["properties"]["id"]["type"] == "integer"
+        assert reference["properties"]["title"]["type"] == "string"
