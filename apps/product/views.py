@@ -14,6 +14,8 @@ from rest_framework.response import Response
 
 from core.idempotency import validate_idempotency_key
 
+from ..color.models import Color
+from ..size.models import Size
 from ..utils.permissions import IsAdministrador, IsAdministradorOrVisitante
 from .models import Product, ProductMutationReplay
 from .pagination import ProductPagination
@@ -23,6 +25,7 @@ from .serializers import (
     ProductListSerializer,
     ProductPublicSerializer,
     ProductSerializer,
+    PublicCatalogFacetsSerializer,
     StockAdjustmentSerializer,
     LowStockQuerySerializer,
 )
@@ -102,7 +105,7 @@ class ProductViewSet(viewsets.ModelViewSet):
             permission_classes = [IsAdministrador]
         elif self.action in ["list", "retrieve"]:
             permission_classes = [IsAdministradorOrVisitante]
-        elif self.action in ["public_catalog", "public_detail"]:
+        elif self.action in ["public_catalog", "public_detail", "public_facets"]:
             permission_classes = [AllowAny]
         elif self.action in ["low_stock", "out_of_stock", "toggle_status"]:
             permission_classes = [IsAdministrador]
@@ -277,6 +280,14 @@ class ProductViewSet(viewsets.ModelViewSet):
         tags=["Productos"],
         summary="Catálogo público de productos",
         description="Obtiene un catálogo básico de productos disponibles con información mínima. **Público:** Sin autenticación requerida.",
+        parameters=[
+            OpenApiParameter("color", int, description="ID de color"),
+            OpenApiParameter("size", int, description="ID de talle"),
+            OpenApiParameter("categories", int, description="ID de categoría"),
+            OpenApiParameter("search", str, description="Texto en nombre, color o talle"),
+            OpenApiParameter("page", int),
+            OpenApiParameter("page_size", int, description="Máximo 100"),
+        ],
         responses={
             200: OpenApiResponse(description="Lista básica de productos públicos")
         },
@@ -285,6 +296,21 @@ class ProductViewSet(viewsets.ModelViewSet):
     def public_catalog(self, request):
         products = self.filter_queryset(self.get_queryset()).distinct()
         return self._product_page(products, ProductPublicSerializer, message="Catálogo público de productos")
+
+    @extend_schema(
+        tags=["Productos"],
+        summary="Opciones públicas de color y talle",
+        description="Opciones con al menos una variante vendible, ordenadas por título e ID.",
+        responses=PublicCatalogFacetsSerializer,
+    )
+    @action(detail=False, methods=["get"], filter_backends=[], pagination_class=None)
+    def public_facets(self, request):
+        available = Product.objects.get_available_products().order_by()
+        facets = {
+            "colors": Color.objects.filter(pk__in=available.values("color_id")).order_by("title", "pk"),
+            "sizes": Size.objects.filter(pk__in=available.values("size_id")).order_by("title", "pk"),
+        }
+        return Response(PublicCatalogFacetsSerializer(facets).data)
 
     @extend_schema(tags=["Productos"], responses=ProductPublicSerializer)
     @action(detail=True, methods=["get"], permission_classes=[AllowAny])

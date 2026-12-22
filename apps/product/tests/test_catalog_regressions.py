@@ -257,3 +257,37 @@ def test_protected_product_delete_and_total_orders(admin_client, product, django
     response = admin_client.delete(reverse("product-detail", args=[product.pk]))
     assert response.status_code == 409
     assert Product.objects.filter(pk=product.pk).exists()
+
+
+def test_public_facets_only_include_sellable_options_and_catalog_combines_filters(product):
+    category = Category.objects.create(name="Textil")
+    product.categories.add(category)
+    Product.objects.create(
+        name="Otro producto", stock=5, price=10, color=product.color, size=product.size,
+    )
+    hidden_color = Color.objects.create(title="Oculto")
+    hidden_size = Size.objects.create(title="Oculto")
+    for fields in [{"stock": 0}, {"is_active": False}, {"is_active": False, "price": 0}]:
+        values = {"stock": 5, "price": 10, **fields}
+        Product.objects.create(name="Excluido", color=hidden_color, size=hidden_size, **values)
+
+    client = APIClient()
+    facets = client.get("/api/product/public_facets/")
+    assert facets.status_code == 200
+    assert facets.json() == {
+        "colors": [{"id": product.color_id, "title": product.color.title}],
+        "sizes": [{"id": product.size_id, "title": product.size.title}],
+    }
+    catalog = client.get("/api/product/public_catalog/", {
+        "color": product.color_id, "size": product.size_id, "categories": category.pk,
+        "search": "prueba", "page": 1, "page_size": 1,
+    })
+    assert catalog.status_code == 200
+    assert catalog.json()["count"] == 1
+    assert catalog.json()["results"][0]["id"] == product.pk
+
+
+def test_public_facets_return_empty_arrays_for_an_empty_catalog():
+    response = APIClient().get("/api/product/public_facets/")
+    assert response.status_code == 200
+    assert response.json() == {"colors": [], "sizes": []}

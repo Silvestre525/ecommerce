@@ -4,10 +4,15 @@ from django.core.exceptions import ValidationError as DjangoValidationError
 from django.db import transaction
 from rest_framework import serializers
 
-from ..color.serializers import ColorSerializer
-from ..size.serializers import SizeSerializer
+from ..color.serializers import ColorListSerializer, ColorSerializer
+from ..size.serializers import SizeListSerializer, SizeSerializer
 from .fields import SafeProductImageField, StrictIntegerField
 from .models import Product
+
+
+class PublicCatalogFacetsSerializer(serializers.Serializer):
+    colors = ColorListSerializer(many=True, read_only=True)
+    sizes = SizeListSerializer(many=True, read_only=True)
 
 
 class ProductListSerializer(serializers.ModelSerializer):

@@ -178,6 +178,19 @@ Para llamadas directas desde otro origen, configurar `CORS_ALLOWED_ORIGINS` con 
 origen del frontend. La API admite `Idempotency-Key` en el preflight y permite leer
 `Retry-After` e `Idempotency-Replayed` desde los orígenes autorizados.
 
+### Filtros públicos de variantes
+
+`GET /api/product/public_facets/` es público y devuelve
+`{"colors": [{"id": 12, "title": "Negro"}], "sizes": [{"id": 7, "title": "M"}]}`.
+Cada opción tiene al menos una variante activa, con stock y precio positivo. Las
+listas son globales, sin paginar, ordenadas por título e ID. Una tienda sin
+variantes vendibles recibe ambos arrays vacíos.
+
+Enviar los IDs en `GET /api/product/public_catalog/?color=12&size=7&categories=14&search=remera&page=1&page_size=20`.
+Se pueden omitir filtros. Los filtros enviados se combinan antes de paginar y los IDs
+del ejemplo se sustituyen por los devueltos por los catálogos públicos de variantes
+y categorías.
+
 ## 4. Checkout idempotente
 
 El carrito puede continuar en el frontend. Sus cantidades y precios son orientativos: la autoridad es el backend.
