@@ -3,8 +3,11 @@ from concurrent.futures import ThreadPoolExecutor
 from threading import Barrier
 
 import pytest
+from django.contrib.auth import get_user_model
+from django.contrib.auth.models import Group
 from django.db import close_old_connections, connection, transaction
 from django.db.models import F, Sum
+from rest_framework.test import APIClient
 
 from apps.color.models import Color
 from apps.product.models import Product, StockMovement
@@ -89,3 +92,39 @@ def test_generic_edit_racing_checkout_does_not_restore_stock(product):
     assert product.stock_movements.count() == 3
     assert product.stock_movements.aggregate(total=Sum("quantity_change"))["total"] == 9
     assert product.stock_movements.last().stock_after == 9
+
+
+@pytest.mark.parametrize(("action", "payload"), [
+    ("update_stock", {"action": "add", "quantity": 2}),
+    ("toggle_status", {}),
+])
+def test_concurrent_product_mutation_replays_once(product, action, payload):
+    admin = get_user_model().objects.create_user(username="mutation-admin")
+    admin.groups.add(Group.objects.get_or_create(name="Administrador")[0])
+    initial_active = product.is_active
+
+    def mutate(instance, body=payload, key="same-key"):
+        client = APIClient()
+        client.force_authenticate(admin)
+        return client.patch(
+            f"/api/product/{instance.pk}/{action}/", body, format="json",
+            HTTP_IDEMPOTENCY_KEY=key,
+        )
+
+    first, second = race(product.pk, [mutate, mutate])
+    assert first.status_code == second.status_code == 200
+    assert first.json() == second.json()
+    assert sorted([first["Idempotency-Replayed"], second["Idempotency-Replayed"]]) == [
+        "false", "true",
+    ]
+    product.refresh_from_db()
+    if action == "update_stock":
+        assert product.stock == 12
+        assert product.stock_movements.count() == 2
+        assert mutate(product, {"action": "add", "quantity": 3}).status_code == 409
+    else:
+        assert product.is_active is not initial_active
+
+    assert mutate(product, key="invalid key").status_code == 400
+    assert mutate(product, key="new-operation").status_code == 200
+    assert mutate(product).json() == first.json()

@@ -1,16 +1,21 @@
 import logging
 
 from django.core.exceptions import ValidationError as DjangoValidationError
+from django.db import transaction
 from django.db.models.deletion import ProtectedError
+from django.shortcuts import get_object_or_404
 from django_filters.rest_framework import DjangoFilterBackend
 from drf_spectacular.utils import OpenApiParameter, OpenApiResponse, extend_schema
 from rest_framework import filters, status, viewsets
 from rest_framework.decorators import action
+from rest_framework.exceptions import ValidationError
 from rest_framework.permissions import AllowAny
 from rest_framework.response import Response
 
+from core.idempotency import validate_idempotency_key
+
 from ..utils.permissions import IsAdministrador, IsAdministradorOrVisitante
-from .models import Product
+from .models import Product, ProductMutationReplay
 from .pagination import ProductPagination
 from .serializers import (
     ProductCreateUpdateSerializer,
@@ -24,6 +29,14 @@ from .serializers import (
 from .services import ProductService
 
 logger = logging.getLogger(__name__)
+MUTATION_KEY_PARAMETER = OpenApiParameter(
+    "Idempotency-Key", str, OpenApiParameter.HEADER,
+    description="Clave opcional de 1 a 128 caracteres ASCII visibles.",
+)
+MUTATION_REPLAY_HEADER = OpenApiParameter(
+    "Idempotency-Replayed", bool, OpenApiParameter.HEADER, response=[200],
+    description="Indica si se devolvió el resultado guardado de una solicitud con clave.",
+)
 
 
 class ProductViewSet(viewsets.ModelViewSet):
@@ -239,7 +252,7 @@ class ProductViewSet(viewsets.ModelViewSet):
     @extend_schema(
         tags=["Productos"],
         summary="Eliminar producto",
-        description="Elimina permanentemente un producto del sistema. **Privado:** Solo Administradores.",
+        description="Solo administradores. Los pedidos y los movimientos de inventario, incluso de stock inicial, protegen el producto y causan 409.",
         responses={
             204: OpenApiResponse(description="Producto eliminado exitosamente"),
             409: OpenApiResponse(description="Producto con referencias protegidas"),
@@ -325,20 +338,59 @@ class ProductViewSet(viewsets.ModelViewSet):
         products = self.filter_queryset(self.get_queryset().get_out_of_stock_products()).distinct()
         return self._product_page(products, ProductListSerializer, message="Productos sin stock")
 
+    def _run_product_mutation(self, product, payload, mutate):
+        key = self.request.headers.get("Idempotency-Key")
+        if key is None:
+            return mutate(product)
+        validate_idempotency_key(key)
+        database = product._state.db
+        records = ProductMutationReplay.objects.using(database)
+        with transaction.atomic(using=database):
+            # Stock adjustments and activation already use this same row lock.
+            locked = get_object_or_404(
+                Product.objects.using(database).select_for_update(), pk=product.pk,
+            )
+            scope = {
+                "product": locked, "actor": self.request.user,
+                "action": self.action, "key": key,
+            }
+            previous = records.filter(**scope).first()
+            if previous is not None:
+                if previous.payload != payload:
+                    return Response(
+                        {"detail": "La clave de idempotencia ya se utilizó con otros datos."},
+                        status=status.HTTP_409_CONFLICT,
+                    )
+                return Response(previous.response, headers={"Idempotency-Replayed": "true"})
+
+            response = mutate(locked)
+            if response.status_code == status.HTTP_200_OK:
+                records.create(**scope, payload=payload, response=response.data)
+                response["Idempotency-Replayed"] = "false"
+            return response
+
     @extend_schema(
         tags=["Productos"],
         summary="Cambiar estado activo/inactivo",
         description="Activa o desactiva un producto. **Privado:** Solo Administradores.",
+        request=None,
+        parameters=[MUTATION_KEY_PARAMETER, MUTATION_REPLAY_HEADER],
         responses={
             200: OpenApiResponse(description="Estado cambiado exitosamente"),
+            400: OpenApiResponse(description="Clave o cuerpo inválido"),
             404: OpenApiResponse(description="Producto no encontrado"),
         },
     )
     @action(detail=True, methods=["patch"])
     def toggle_status(self, request, pk=None):
         product = self.get_object()
+        if "Idempotency-Key" in request.headers and request.data:
+            raise ValidationError({"detail": "La alternancia con clave no admite un cuerpo con datos."})
+        return self._run_product_mutation(product, {}, self._toggle_product)
+
+    def _toggle_product(self, product):
         try:
-            message = ProductService.toggle_status(product, user=request.user)
+            message = ProductService.toggle_status(product, user=self.request.user)
         except DjangoValidationError as exc:
             return Response(exc.message_dict, status=status.HTTP_400_BAD_REQUEST)
 
@@ -355,9 +407,11 @@ class ProductViewSet(viewsets.ModelViewSet):
         summary="Actualizar stock",
         description="Añade o reduce stock de un producto. **Privado:** Solo Administradores.",
         request=StockAdjustmentSerializer,
+        parameters=[MUTATION_KEY_PARAMETER, MUTATION_REPLAY_HEADER],
         responses={
             200: OpenApiResponse(description="Stock actualizado exitosamente"),
             400: OpenApiResponse(description="Datos inválidos"),
+            409: OpenApiResponse(description="Clave utilizada con otros datos"),
             404: OpenApiResponse(description="Producto no encontrado"),
         },
     )
@@ -367,12 +421,15 @@ class ProductViewSet(viewsets.ModelViewSet):
 
         adjustment = StockAdjustmentSerializer(data=request.data)
         adjustment.is_valid(raise_exception=True)
-        action = adjustment.validated_data["action"]
-        quantity = adjustment.validated_data["quantity"]
+        payload = dict(adjustment.validated_data)
+        return self._run_product_mutation(
+            product, payload, lambda locked: self._adjust_product_stock(locked, **payload),
+        )
 
+    def _adjust_product_stock(self, product, action, quantity):
         try:
             message, prev_stock, cur_stock = ProductService.update_stock(
-                product, action, quantity, user=request.user
+                product, action, quantity, user=self.request.user
             )
 
             serializer = ProductDetailSerializer(product, context=self.get_serializer_context())

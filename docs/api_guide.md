@@ -158,6 +158,26 @@ la vacía. No se modifica stock con esta operación. Los campos nuevos también
 aparecen en otras respuestas que reutilizan el serializer detallado, como
 creación y actualización; no cambian los serializers de escritura.
 
+### Idempotencia de stock y activación
+
+`PATCH /api/product/{id}/update_stock/` y `PATCH /api/product/{id}/toggle_status/`
+aceptan el encabezado opcional `Idempotency-Key` (1 a 128 caracteres ASCII visibles
+sin espacios). El ámbito de la clave es administrador, producto y acción. Una
+solicitud exitosa con clave devuelve `200` y `Idempotency-Replayed: false`. Repetir
+la misma clave con los mismos datos devuelve el cuerpo original con
+`Idempotency-Replayed: true`, aunque el producto haya cambiado después.
+Reutilizar la clave de stock con una acción o cantidad distinta devuelve `409`.
+Para alternar con clave, enviar un cuerpo vacío o `{}`. Las operaciones fallidas
+no consumen la clave. Las solicitudes sin clave conservan el comportamiento anterior.
+
+`DELETE /api/product/{id}/` devuelve `409` si el producto tiene referencias
+protegidas, incluidos movimientos de stock inicial aunque no tenga pedidos.
+Desactivar el producto conserva su historial.
+
+Para llamadas directas desde otro origen, configurar `CORS_ALLOWED_ORIGINS` con el
+origen del frontend. La API admite `Idempotency-Key` en el preflight y permite leer
+`Retry-After` e `Idempotency-Replayed` desde los orígenes autorizados.
+
 ## 4. Checkout idempotente
 
 El carrito puede continuar en el frontend. Sus cantidades y precios son orientativos: la autoridad es el backend.

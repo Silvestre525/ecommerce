@@ -15,6 +15,8 @@ from rest_framework.exceptions import APIException, PermissionDenied, Validation
 from apps.person.models import Person
 from apps.product.models import Product, StockMovement
 
+from core.idempotency import validate_idempotency_key
+
 from .models import DetailOrder, NotificationOutbox, Order, OrderEvent, Payment
 
 logger = logging.getLogger(__name__)
@@ -51,10 +53,7 @@ class OrderService:
     @classmethod
     def create_order(cls, *, user, items, idempotency_key, person=None, shipping_address=None):
         person = cls._person(user, person)
-        if not isinstance(idempotency_key, str) or not 1 <= len(idempotency_key) <= 128 or any(
-            ord(char) < 33 or ord(char) > 126 for char in idempotency_key
-        ):
-            raise ValidationError({"Idempotency-Key": "Envía una clave ASCII de 1 a 128 caracteres sin espacios."})
+        validate_idempotency_key(idempotency_key)
         if not items or len(items) > cls.MAX_LINES:
             raise ValidationError({"items": "Envía entre 1 y 100 líneas."})
         quantities = defaultdict(int)

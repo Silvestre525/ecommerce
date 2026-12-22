@@ -285,3 +285,22 @@ class StockMovement(models.Model):
                 name="stock_movement_reason_valid",
             ),
         ]
+
+
+class ProductMutationReplay(models.Model):
+    """Committed result of a keyed administrative product action."""
+
+    product = models.ForeignKey(Product, on_delete=models.CASCADE)
+    actor = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.CASCADE)
+    action = models.CharField(max_length=20)
+    key = models.CharField(max_length=128)
+    payload = models.JSONField()
+    response = models.JSONField()
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(
+                fields=["product", "actor", "action", "key"],
+                name="unique_product_mutation_key",
+            ),
+        ]
